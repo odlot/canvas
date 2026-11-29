@@ -1011,10 +1011,17 @@ export class CanvasApp {
 		const t = e.target as Element;
 		const zoom = e.ctrlKey || e.metaKey;
 		if (!zoom) {
-			// Let selected/edited nodes scroll their own content.
+			// The content of a selected/edited node owns the wheel: it scrolls
+			// natively and never pans the canvas, not even once it reaches its end
+			// or when it fits. A group's body is only a frame, so it still pans.
 			const nodeEl = t.closest<HTMLElement>('.node');
 			const scroller = t.closest<HTMLElement>('.node-content, .pdf-page, textarea');
-			if (nodeEl && scroller && (this.selNodes.has(nodeEl.dataset.id!) || this.editing === nodeEl.dataset.id) && canScroll(scroller, e)) {
+			const id = nodeEl?.dataset.id;
+			if (id && scroller && !nodeEl!.classList.contains('node-group') && (this.selNodes.has(id) || this.editing === id)) {
+				if (!canScroll(scroller, e)) {
+					// Nothing left to scroll: keep the browser from chaining the scroll elsewhere.
+					e.preventDefault();
+				}
 				return;
 			}
 		}
