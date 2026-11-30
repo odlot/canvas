@@ -1011,29 +1011,22 @@ export class CanvasApp {
 		const t = e.target as Element;
 		const zoom = e.ctrlKey || e.metaKey;
 		if (!zoom) {
-			// The content of a selected/edited node owns the wheel: it scrolls
-			// natively and never pans the canvas, not even once it reaches its end
-			// or when it fits. A group's body is only a frame, so it still pans.
+			// A plain wheel never pans the canvas (panning is by dragging). It only
+			// scrolls the content of a selected/edited node, natively, while that
+			// content has room; everything else swallows it.
 			const nodeEl = t.closest<HTMLElement>('.node');
 			const scroller = t.closest<HTMLElement>('.node-content, .pdf-page, textarea');
 			const id = nodeEl?.dataset.id;
-			if (id && scroller && !nodeEl!.classList.contains('node-group') && (this.selNodes.has(id) || this.editing === id)) {
-				if (!canScroll(scroller, e)) {
-					// Nothing left to scroll: keep the browser from chaining the scroll elsewhere.
-					e.preventDefault();
-				}
+			if (id && scroller && (this.selNodes.has(id) || this.editing === id) && canScroll(scroller, e)) {
 				return;
 			}
+			e.preventDefault();
+			return;
 		}
 		e.preventDefault();
 		const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-		if (zoom) {
-			const dy = Math.max(-60, Math.min(60, e.deltaY * scale));
-			this.zoomBy(Math.pow(1.01, -dy), this.screenPoint(e));
-		} else {
-			this.view = { ...this.view, x: this.view.x - e.deltaX * scale, y: this.view.y - e.deltaY * scale };
-			this.scheduleRender();
-		}
+		const dy = Math.max(-60, Math.min(60, e.deltaY * scale));
+		this.zoomBy(Math.pow(1.01, -dy), this.screenPoint(e));
 	}
 
 	private onDoubleClick(e: MouseEvent): void {

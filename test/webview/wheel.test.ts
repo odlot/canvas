@@ -2,7 +2,8 @@ import type { Page } from 'playwright';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { pointIn as pointInPage, useHarness } from './harness';
 
-// Mouse-wheel routing between the canvas (pan) and node content (scroll).
+// A plain mouse wheel never pans the canvas; it only scrolls selected node
+// content. Ctrl/Cmd+wheel zooms.
 
 const harness = useHarness();
 let page: Page;
@@ -35,18 +36,40 @@ async function selectTall(id: string): Promise<{ x: number; y: number }> {
 	return p;
 }
 
-async function wheel(p: { x: number; y: number }, deltaY: number): Promise<void> {
+async function wheel(p: { x: number; y: number }, deltaY: number, deltaX = 0): Promise<void> {
 	await page.mouse.move(p.x, p.y);
-	await page.mouse.wheel(0, deltaY);
+	await page.mouse.wheel(deltaX, deltaY);
 	// Let the wheel event and the scheduled render land.
 	await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
 describe('mouse wheel', () => {
-	it('pans the canvas over an unselected node', async () => {
+	it('does not pan the canvas over empty space', async () => {
+		const p = { x: 20, y: 20 };
+		// Empty canvas: the wheel reaches the viewport itself, not a node or the toolbar.
+		expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('viewport'), p)).toBe(true);
 		const before = await worldTransform();
-		await wheel(await pointIn('welcome'), 200);
-		expect(await worldTransform()).not.toBe(before);
+
+		await wheel(p, 200);
+		await wheel(p, -200);
+		await wheel(p, 0, 200);
+
+		expect(await worldTransform()).toBe(before);
+	});
+
+	it('neither pans the canvas nor scrolls the content over an unselected node', async () => {
+		const p = await pointIn('welcome');
+		await page.mouse.click(20, 20);
+		await contentOf('welcome').evaluate((el) => {
+			const pad = document.createElement('div');
+			pad.style.height = '2000px';
+			el.append(pad);
+		});
+		const before = await worldTransform();
+
+		await wheel(p, 200);
+
+		expect(await worldTransform()).toBe(before);
 		expect(await scrollTop('welcome')).toBe(0);
 	});
 
@@ -87,7 +110,7 @@ describe('mouse wheel', () => {
 		expect(await worldTransform()).toBe(before);
 	});
 
-	it('still pans the canvas over the body of a selected group', async () => {
+	it('does not pan the canvas over the body of a selected group', async () => {
 		const p = await pointIn('group-ideas', 0.9, 0.9);
 		await page.mouse.click(p.x, p.y);
 		await expect.poll(() => page.locator('.node[data-id="group-ideas"].selected').count()).toBe(1);
@@ -95,7 +118,7 @@ describe('mouse wheel', () => {
 
 		await wheel(p, 200);
 
-		expect(await worldTransform()).not.toBe(before);
+		expect(await worldTransform()).toBe(before);
 	});
 
 	it('still zooms with Ctrl+wheel over selected content', async () => {
