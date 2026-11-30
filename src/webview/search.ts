@@ -1,4 +1,4 @@
-import type { SearchHit, SearchIndex } from '../shared/search';
+import { MAX_HITS, type SearchHit, type SearchIndex } from '../shared/search';
 import { icons } from './icons';
 import { escapeHtml } from './markdown';
 
@@ -142,13 +142,15 @@ export class SearchPanel {
 	private run(preview: boolean): void {
 		const index = this.host.index();
 		const query = this.input.value;
-		this.hits = query.trim() ? index.search(query) : [];
+		// One hit beyond the limit tells "exactly MAX_HITS" from "more than shown".
+		const found = query.trim() ? index.search(query, MAX_HITS + 1) : [];
+		this.hits = found.slice(0, MAX_HITS);
 		this.active = -1;
 		this.list.replaceChildren(...this.hits.map((h, i) => this.renderHit(h, i)));
 		this.count.textContent = !query.trim()
 			? `${index.size} ${index.size === 1 ? 'node' : 'nodes'}`
 			: this.hits.length
-				? `${this.hits.length}${this.hits.length >= 100 ? '+' : ''} ${this.hits.length === 1 ? 'match' : 'matches'}`
+				? `${this.hits.length}${found.length > MAX_HITS ? '+' : ''} ${this.hits.length === 1 ? 'match' : 'matches'}`
 				: 'No matches';
 		this.el.classList.toggle('has-results', this.hits.length > 0);
 		this.el.classList.toggle('no-match', !!query.trim() && !this.hits.length);

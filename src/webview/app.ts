@@ -1497,8 +1497,9 @@ export class CanvasApp {
 		this.search.close();
 		clearSearchHighlight();
 		if (before) {
-			this.selectOnly(before.nodes);
-			before.edges.forEach((id) => this.selEdges.add(id));
+			// Nodes and edges deleted while searching (e.g. by an edit on disk) stay unselected.
+			this.selectOnly(before.nodes.filter((id) => findNode(this.canvas, id)));
+			before.edges.filter((id) => this.canvas.edges.some((e) => e.id === id)).forEach((id) => this.selEdges.add(id));
 			this.flyTo(before.view);
 		}
 		this.viewportEl.focus({ preventScroll: true });
@@ -1604,6 +1605,10 @@ export class CanvasApp {
 			if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
 				e.preventDefault();
 				ta.blur();
+			} else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+				// Same as in VS Code, where the canvas.search keybinding fires from the editor too: finish the edit and search.
+				e.preventDefault();
+				this.openSearch();
 			} else if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
 				// Keep focus in the editor: Tab indents instead of moving focus (which would blur and end editing).
 				e.preventDefault();

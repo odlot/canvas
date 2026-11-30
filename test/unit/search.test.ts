@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fuzzyMatch, lower, matchTerm, MAX_HITS_PER_DOC, parseQuery, SearchIndex, snippet, type SearchDoc, type Term } from '../../src/shared/search';
+import { fuzzyMatch, lower, matchTerm, MAX_HITS, MAX_HITS_PER_DOC, parseQuery, SearchIndex, snippet, type SearchDoc, type Term } from '../../src/shared/search';
 
 const term = (text: string): Term => parseQuery(text)[0];
 const score = (text: string, pattern: string): number | undefined => fuzzyMatch(text, pattern, lower(text))?.score;
@@ -151,5 +151,46 @@ describe('SearchIndex', () => {
 	it('returns nothing for an empty or negation-only query', () => {
 		expect(index.search('   ')).toEqual([]);
 		expect(index.search('!x')).toEqual([]);
+	});
+
+	it('applies smart case to whole documents too', () => {
+		expect(new SearchIndex([{ id: 'n', title: 'n', text: 'drag nodes' }]).search('Drag')).toEqual([]);
+		expect(new SearchIndex([{ id: 'n', title: 'n', text: 'Drag nodes' }]).search('Drag')).toHaveLength(1);
+	});
+
+	it('limits the total number of hits', () => {
+		const docs = Array.from({ length: 50 }, (_, i) => ({ id: `n${i}`, title: 't', text: 'idea\nidea\nidea' }));
+		expect(new SearchIndex(docs).search('idea')).toHaveLength(MAX_HITS);
+		expect(new SearchIndex(docs).search('idea', 7)).toHaveLength(7);
+	});
+});
+
+describe('non-ASCII text', () => {
+	it('lowercases without changing the length, so match positions stay valid', () => {
+		expect('İ'.toLowerCase()).toHaveLength(2); // the case lower() guards against
+		expect(lower('İstanbul')).toHaveLength('İstanbul'.length);
+		expect(matchTerm(term('stanbul'), 'İstanbul')?.positions).toEqual([1, 2, 3, 4, 5, 6, 7]);
+	});
+
+	it('treats accented letters as letters: word starts and camelCase humps score', () => {
+		expect(score('x über', 'ü')!).toBeGreaterThan(score('xüber', 'ü')!);
+		expect(score('straßeÜber', 'ü')!).toBeGreaterThan(score('straßeüber', 'ü')!);
+		expect(matchTerm(term('Über'), 'über')).toBeUndefined(); // smart case applies to non-ASCII too
+	});
+
+	it('treats emoji like other symbols', () => {
+		expect(score('🙂 idea', 'i')).toBe(score('- idea', 'i'));
+		expect(score('🙂idea', 'i')).toBe(score('-idea', 'i'));
+	});
+});
+
+describe('long lines', () => {
+	it('finds the best match in lines longer than the reusable tables', () => {
+		expect(fuzzyMatch(`a_b${' '.repeat(2000)}ab`, 'ab')?.positions).toEqual([2003, 2004]);
+		expect(fuzzyMatch('a_b ab', 'ab')?.positions).toEqual([4, 5]); // still right after the tables grew
+	});
+
+	it('takes the first compact match in huge lines, where the optimal search would be too slow', () => {
+		expect(fuzzyMatch(`a_b${' '.repeat(120_000)}ab`, 'ab')?.positions).toEqual([0, 2]);
 	});
 });
