@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Search: <kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd> (**Canvas: Search Notes**) opens an fzf-style fuzzy finder over notes, the content of linked Markdown and code files, file paths, links and group labels. Results preview on the canvas as you move through them; <kbd>Enter</kbd> goes there, <kbd>Esc</kbd> returns to where you were.
 - Vault folder: the `canvas.vault` setting (or **Canvas: Select Vault Folder**) sets where canvas file paths are resolved and where new files are created.
 - Notes as Markdown files: the toolbar's *Save as Markdown file* button turns selected notes into `.md` files in the vault (`canvas.notesFolder`), and `canvas.newNoteFormat: "markdownFile"` does it automatically for new notes.
 - PDF viewer: double-clicking a PDF node opens it in a pdf.js viewer built for very large documents. It streams byte ranges and renders lazily. It has an outline, links with back/forward, find, page jump and zoom.

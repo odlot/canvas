@@ -120,6 +120,14 @@ suite('Canvas extension', () => {
 		}
 	});
 
+	test('Search Notes is available for an open canvas', async function () {
+		this.timeout(60000);
+		await vscode.commands.executeCommand('vscode.openWith', fixture('sample.canvas'), 'canvas.editor');
+		assert.ok((await vscode.commands.getCommands(true)).includes('canvas.search'));
+		// Posts `openSearch` to the canvas; the webview side is covered by test/webview/search.test.ts.
+		await vscode.commands.executeCommand('canvas.search');
+	});
+
 	test('external edits to the document keep it valid and undoable', async () => {
 		const uri = fixture('sample.canvas');
 		await vscode.commands.executeCommand('vscode.openWith', uri, 'canvas.editor');

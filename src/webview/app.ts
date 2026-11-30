@@ -1,5 +1,5 @@
 import { PRESET_COLORS, resolveColor } from '../shared/colors';
-import { basename, codeLanguage, fileKind, sliceMarkdown } from '../shared/fileKinds';
+import { basename, codeLanguage, fileKind, isTextKind, sliceMarkdown } from '../shared/fileKinds';
 import {
 	arrowHead,
 	bezierPath,
@@ -8,6 +8,7 @@ import {
 	controlPoints,
 	edgeGeometry,
 	fitViewport,
+	focusViewport,
 	intersects,
 	nearestSide,
 	nodeAt,
@@ -17,6 +18,7 @@ import {
 	sideNormal,
 	zoomAt,
 	type Point,
+	type Rect,
 	type Viewport,
 } from '../shared/geometry';
 import {
@@ -34,13 +36,16 @@ import {
 	updateNode,
 	withGroupChildren,
 } from '../shared/operations';
+import { noteTitle } from '../shared/notes';
 import type { CanvasConfig, HostToWebview, ResolvedFile, WebviewToHost } from '../shared/protocol';
+import { SearchIndex, type SearchDoc, type SearchHit } from '../shared/search';
 import { SIDES, type Canvas, type CanvasColor, type CanvasNode, type FileNode, type Side } from '../shared/types';
 import { parseCanvas, type ValidationIssue } from '../shared/validate';
 import { icons } from './icons';
 import { indentEdit } from './indent';
 import { escapeHtml, highlight, renderMarkdown } from './markdown';
 import { PdfView } from './pdf';
+import { findTextRange, SearchPanel } from './search';
 
 export interface HostApi {
 	postMessage(message: WebviewToHost): void;
@@ -77,6 +82,11 @@ const DRAG_THRESHOLD = 3;
 const ADD_FILE_KEYS = /Mac/.test(navigator.userAgent) ? '<kbd>⌥⌘P</kbd>' : '<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>';
 const ARROW = 12;
 const SVG_NS = 'http://www.w3.org/2000/svg';
+/** Name of the CSS highlight marking a search match inside a note. */
+const SEARCH_HIGHLIGHT = 'canvas-search';
+const FLIGHT_MS = 260;
+/** Below this much free height under the search panel, search hits are centred in the whole view. */
+const MIN_FOCUS_HEIGHT = 240;
 
 /** Default sizes for new nodes, by kind. */
 const SIZES: Record<string, [number, number]> = {
@@ -111,6 +121,15 @@ export class CanvasApp {
 	private readonly = true;
 	private rafPending = false;
 	private zoomSettleTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Bumped on every file change, so the search index knows when to rebuild. */
+	private filesVersion = 0;
+	private searchIndex: { canvas: Canvas; filesVersion: number; index: SearchIndex } | undefined;
+	/** View and selection when the search opened, restored when it is cancelled. */
+	private searchBefore: { view: Viewport; nodes: string[]; edges: string[] } | undefined;
+	/** The search result last shown on the canvas. */
+	private shownHit: SearchHit | undefined;
+	/** Identifies the running camera animation; bumping it stops that animation. */
+	private flight = 0;
 
 	// DOM
 	private readonly root: HTMLElement;
@@ -130,6 +149,7 @@ export class CanvasApp {
 	private readonly banner: HTMLElement;
 	private readonly errorPanel: HTMLElement;
 	private readonly emptyHint: HTMLElement;
+	private readonly search: SearchPanel;
 
 	constructor(
 		mount: HTMLElement,
@@ -188,6 +208,16 @@ export class CanvasApp {
 		this.errorPanel = q('.error-panel');
 		this.emptyHint = q('.empty-hint');
 		this.edgeSvg.append(this.pendingEdge);
+		this.search = new SearchPanel({
+			index: () => this.getSearchIndex(),
+			icon: (id) => this.searchIcon(id),
+			isFile: (id) => findNode(this.canvas, id)?.type === 'file',
+			preview: (hit) => this.showHit(hit),
+			accept: (hit) => this.closeSearch(hit),
+			cancel: () => this.cancelSearch(),
+			dismiss: () => this.closeSearch(),
+		});
+		this.root.append(this.search.el);
 
 		this.bindEvents();
 		const state = host.getState() as { view?: Viewport } | undefined;
@@ -209,7 +239,9 @@ export class CanvasApp {
 			case 'file': {
 				const prev = this.files.get(msg.file.path);
 				this.files.set(msg.file.path, { file: msg.file, version: (prev?.version ?? 0) + 1 });
+				this.filesVersion++;
 				this.render();
+				this.search.refresh();
 				break;
 			}
 			case 'insertFiles':
@@ -222,6 +254,7 @@ export class CanvasApp {
 			case 'resetFiles':
 				this.files.clear();
 				this.requested.clear();
+				this.filesVersion++;
 				for (const v of this.views.values()) {
 					v.key = '';
 				}
@@ -238,6 +271,9 @@ export class CanvasApp {
 				this.commit(next);
 				break;
 			}
+			case 'openSearch':
+				this.openSearch();
+				break;
 		}
 	}
 
@@ -277,6 +313,7 @@ export class CanvasApp {
 			}
 		}
 		this.render();
+		this.search.refresh();
 	}
 
 	private showErrors(issues: ValidationIssue[]): void {
@@ -688,12 +725,14 @@ export class CanvasApp {
 	}
 
 	fit(): void {
+		this.flight++;
 		const r = this.viewportEl.getBoundingClientRect();
 		this.view = fitViewport(boundingBox(this.canvas.nodes), r.width || 800, (r.height || 600) - 50);
 		this.render();
 	}
 
 	private zoomBy(factor: number, anchor?: Point): void {
+		this.flight++;
 		const r = this.viewportEl.getBoundingClientRect();
 		this.view = zoomAt(this.view, anchor ?? { x: r.width / 2, y: r.height / 2 }, factor);
 		this.markZooming();
@@ -765,6 +804,8 @@ export class CanvasApp {
 			return;
 		}
 		this.viewportEl.focus({ preventScroll: true });
+		this.flight++;
+		clearSearchHighlight();
 		const screen = this.screenPoint(e);
 		const world = screenToWorld(this.view, screen);
 		const additive = e.shiftKey || e.metaKey || e.ctrlKey;
@@ -1026,6 +1067,7 @@ export class CanvasApp {
 			}
 		}
 		e.preventDefault();
+		this.flight++;
 		const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
 		if (zoom) {
 			const dy = Math.max(-60, Math.min(60, e.deltaY * scale));
@@ -1079,6 +1121,11 @@ export class CanvasApp {
 			return;
 		}
 		const mod = e.metaKey || e.ctrlKey;
+		if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+			e.preventDefault();
+			this.openSearch();
+			return;
+		}
 		if (e.code === 'Space' && !e.repeat) {
 			this.spaceDown = true;
 			this.root.classList.add('space-pan');
@@ -1355,6 +1402,165 @@ export class CanvasApp {
 	}
 
 	// ======================================================================
+	// Search
+	// ======================================================================
+
+	/** Open the search panel (⌘/Ctrl+F or the `canvas.search` command). */
+	openSearch(): void {
+		if (!this.search.isOpen) {
+			this.searchBefore = { view: { ...this.view }, nodes: [...this.selNodes], edges: [...this.selEdges] };
+		}
+		this.search.open();
+	}
+
+	/** The index of everything searchable, rebuilt only when the canvas or a file changed. */
+	private getSearchIndex(): SearchIndex {
+		const cached = this.searchIndex;
+		if (cached?.canvas === this.canvas && cached.filesVersion === this.filesVersion) {
+			return cached.index;
+		}
+		const docs = this.canvas.nodes.flatMap((n): SearchDoc[] => {
+			switch (n.type) {
+				case 'text':
+					return n.text.trim() ? [{ id: n.id, title: noteTitle(n.text), text: n.text }] : [];
+				case 'file': {
+					// Linked notes and code are searched by content, as shown on the canvas.
+					const kind = fileKind(n.file);
+					const text = isTextKind(kind) ? (this.files.get(n.file)?.file.text ?? '') : '';
+					return [{ id: n.id, title: basename(n.file), name: n.file + (n.subpath ?? ''), text: kind === 'markdown' ? sliceMarkdown(text, n.subpath) : text }];
+				}
+				case 'link':
+					return [{ id: n.id, title: n.url, name: n.url, text: '' }];
+				case 'group':
+					return n.label ? [{ id: n.id, title: n.label, name: n.label, text: '' }] : [];
+			}
+		});
+		const index = new SearchIndex(docs);
+		this.searchIndex = { canvas: this.canvas, filesVersion: this.filesVersion, index };
+		return index;
+	}
+
+	private searchIcon(id: string): string {
+		const n = findNode(this.canvas, id);
+		switch (n?.type) {
+			case 'file':
+				return fileKind(n.file) === 'markdown' ? icons.note : icons.file;
+			case 'link':
+				return icons.link;
+			case 'group':
+				return icons.group;
+			default:
+				return icons.note;
+		}
+	}
+
+	/** Fly to a hit's node, select it, and mark the matched text inside it. */
+	private showHit(hit: SearchHit): void {
+		const node = findNode(this.canvas, hit.id);
+		if (!node) {
+			return;
+		}
+		this.shownHit = hit;
+		this.selectOnly([node.id]);
+		this.flyTo(focusViewport(node, this.focusArea(), this.view.zoom));
+		this.highlightHit(hit);
+	}
+
+	/** Screen area to show a search hit in: below the open search panel and above the toolbar, if that leaves room. */
+	private focusArea(): Rect {
+		const r = this.viewportEl.getBoundingClientRect();
+		const full = { x: 0, y: 0, width: r.width || 800, height: r.height || 600 };
+		if (!this.search.isOpen) {
+			return full;
+		}
+		const top = this.search.el.getBoundingClientRect().bottom - r.top;
+		const bottom = this.root.querySelector('.toolbar')!.getBoundingClientRect().top - r.top;
+		return bottom - top >= MIN_FOCUS_HEIGHT ? { x: 0, y: top, width: full.width, height: bottom - top } : full;
+	}
+
+	/** Close the search; with a hit, that result is where the user wanted to go. */
+	private closeSearch(hit?: SearchHit): void {
+		if (hit && hit !== this.shownHit) {
+			this.showHit(hit);
+		}
+		this.searchBefore = undefined;
+		this.shownHit = undefined;
+		this.search.close();
+		this.viewportEl.focus({ preventScroll: true });
+	}
+
+	/** Close the search and put the view and selection back as they were. */
+	private cancelSearch(): void {
+		const before = this.searchBefore;
+		this.searchBefore = undefined;
+		this.shownHit = undefined;
+		this.search.close();
+		clearSearchHighlight();
+		if (before) {
+			this.selectOnly(before.nodes);
+			before.edges.forEach((id) => this.selEdges.add(id));
+			this.flyTo(before.view);
+		}
+		this.viewportEl.focus({ preventScroll: true });
+	}
+
+	/** Animate the camera to `target`, moving the view's centre in a straight line and zooming smoothly. */
+	private flyTo(target: Viewport): void {
+		const token = ++this.flight;
+		const from = { ...this.view };
+		if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+			this.view = target;
+			this.render();
+			return;
+		}
+		const r = this.viewportEl.getBoundingClientRect();
+		const cx = (r.width || 800) / 2;
+		const cy = (r.height || 600) / 2;
+		const centerOf = (v: Viewport): Point => ({ x: (cx - v.x) / v.zoom, y: (cy - v.y) / v.zoom });
+		const a = centerOf(from);
+		const b = centerOf(target);
+		const start = performance.now();
+		const step = (now: number): void => {
+			if (token !== this.flight) {
+				return;
+			}
+			const t = Math.min(1, (now - start) / FLIGHT_MS);
+			const k = 1 - Math.pow(1 - t, 3);
+			const zoom = from.zoom * Math.pow(target.zoom / from.zoom, k);
+			const c = { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+			this.view = t < 1 ? { zoom, x: cx - c.x * zoom, y: cy - c.y * zoom } : target;
+			this.markZooming();
+			this.render();
+			if (t < 1) {
+				requestAnimationFrame(step);
+			}
+		};
+		requestAnimationFrame(step);
+	}
+
+	/** Mark the hit's text inside its node and scroll the node's content to it. */
+	private highlightHit(hit: SearchHit): void {
+		clearSearchHighlight();
+		this.render(); // make sure the node's content is up to date before searching it
+		const v = this.views.get(hit.id);
+		if (!v || hit.line === undefined) {
+			return;
+		}
+		const content = v.content;
+		const range = findTextRange(content, hit.matched);
+		if (!range) {
+			return;
+		}
+		if (typeof Highlight !== 'undefined' && CSS.highlights) {
+			CSS.highlights.set(SEARCH_HIGHLIGHT, new Highlight(range));
+		}
+		// Rects are in (zoomed) screen pixels; scrollTop is in the node's own pixels.
+		const scale = content.getBoundingClientRect().height / (content.offsetHeight || 1) || 1;
+		const offset = (range.getBoundingClientRect().top - content.getBoundingClientRect().top) / scale;
+		content.scrollTop += offset - content.clientHeight / 3;
+	}
+
+	// ======================================================================
 	// Inline editors & popovers
 	// ======================================================================
 
@@ -1547,6 +1753,12 @@ export class CanvasApp {
 			custom.addEventListener('change', () => this.applyColor(custom.value.toUpperCase()));
 			el.append(custom);
 		});
+	}
+}
+
+function clearSearchHighlight(): void {
+	if (typeof CSS !== 'undefined' && CSS.highlights) {
+		CSS.highlights.delete(SEARCH_HIGHLIGHT);
 	}
 }
 

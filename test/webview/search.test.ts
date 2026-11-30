@@ -1,0 +1,156 @@
+import type { Page } from 'playwright';
+import { describe, expect, it } from 'vitest';
+import { pointIn, useHarness } from './harness';
+
+// The harness canvas (test/fixtures/sample.canvas) has a "welcome" note, a
+// "notes" file node linking notes.md, a code file, a link and an "Ideas" group.
+
+const harness = useHarness();
+
+const isOpen = (page: Page): Promise<boolean> => page.locator('.search').evaluate((el) => el.classList.contains('open'));
+const resultIds = (page: Page): Promise<string[]> => page.locator('.search-result').evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.id!));
+const activeId = (page: Page): Promise<string | undefined> =>
+	page.evaluate(() => document.querySelector<HTMLElement>('.search-result.active')?.dataset.id);
+const selected = (page: Page): Promise<string[]> => page.locator('.node.selected').evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.id!));
+const worldTransform = (page: Page): Promise<string> => page.locator('.world').evaluate((el) => (el as HTMLElement).style.transform);
+/** Text marked by the search highlight inside notes, if any. */
+const highlighted = (page: Page): Promise<string | undefined> =>
+	page.evaluate(() => {
+		const h = CSS.highlights.get('canvas-search');
+		return h ? [...h].map((r) => r.toString()).join('|') : undefined;
+	});
+
+/** Whether a node is centred horizontally and fully visible between the search panel and the toolbar. */
+async function shownBelowPanel(page: Page, id: string): Promise<boolean> {
+	const box = async (sel: string): Promise<{ x: number; y: number; width: number; height: number }> => (await page.locator(sel).boundingBox())!;
+	const node = await box(`.node[data-id="${id}"]`);
+	const panel = await box('.search');
+	const toolbar = await box('.toolbar');
+	const vp = await box('.viewport');
+	return (
+		Math.abs(node.x + node.width / 2 - (vp.x + vp.width / 2)) < 2 &&
+		node.y >= panel.y + panel.height - 1 &&
+		node.y + node.height <= toolbar.y + 1
+	);
+}
+
+async function openSearch(page: Page): Promise<void> {
+	await page.keyboard.press('Control+f');
+	await expect.poll(() => isOpen(page)).toBe(true);
+}
+
+describe('search', () => {
+	it('opens on Ctrl/⌘+F with the input focused, and fades away on Escape', async () => {
+		const page = await harness.open();
+		expect(await isOpen(page)).toBe(false);
+		expect(await page.locator('.search').evaluate((el) => getComputedStyle(el).visibility)).toBe('hidden');
+
+		await openSearch(page);
+		expect(await page.evaluate(() => document.activeElement?.className)).toBe('search-input');
+		expect(await page.locator('.search-count').textContent()).toMatch(/^\d+ nodes$/);
+
+		await page.keyboard.press('Escape');
+		await expect.poll(() => isOpen(page)).toBe(false);
+		await expect.poll(() => page.locator('.search').evaluate((el) => getComputedStyle(el).visibility)).toBe('hidden');
+	});
+
+	it('the canvas.search command message opens it too', async () => {
+		const page = await harness.open();
+		await page.evaluate(() => window.postMessage({ type: 'openSearch' }, '*'));
+		await expect.poll(() => isOpen(page)).toBe(true);
+	});
+
+	it('finds text inside a linked Markdown file and goes there on Enter', async () => {
+		const page = await harness.open();
+		await openSearch(page);
+		await page.keyboard.type('grp thoughts');
+
+		const first = page.locator('.search-result').first();
+		await expect.poll(() => first.locator('.result-snippet mark').allTextContents()).toEqual(['Gr', 'p', 'thoughts']);
+		expect(await resultIds(page)).toEqual(['notes']);
+		expect(await first.locator('.result-title').textContent()).toBe('notes.md:7');
+		expect(await first.locator('.result-snippet').textContent()).toBe('- Group related thoughts');
+
+		await page.keyboard.press('Enter');
+		await expect.poll(() => isOpen(page)).toBe(false);
+		await expect.poll(() => selected(page)).toEqual(['notes']);
+		await expect.poll(() => shownBelowPanel(page, 'notes')).toBe(true);
+		// The matched words are marked inside the rendered note.
+		await expect.poll(() => highlighted(page)).toBe('Group related thoughts');
+		expect(await page.evaluate(() => document.activeElement?.className)).toBe('viewport');
+	});
+
+	it('finds notes, file paths, links and group labels, best match first', async () => {
+		const page = await harness.open();
+		await openSearch(page);
+		await page.keyboard.type('scroll zoom');
+		await expect.poll(() => resultIds(page)).toEqual(['welcome']);
+
+		await page.fill('.search-input', 'jsoncanvas');
+		await expect.poll(() => resultIds(page)).toEqual(['link']);
+
+		await page.fill('.search-input', 'ideas');
+		// The group's label, then the "## Ideas" heading in notes.md, then weaker fuzzy matches.
+		await expect.poll(async () => (await resultIds(page)).slice(0, 2)).toEqual(['group-ideas', 'notes']);
+
+		await page.fill('.search-input', 'zzzz');
+		await expect.poll(() => page.locator('.search-count').textContent()).toBe('No matches');
+		expect(await resultIds(page)).toEqual([]);
+	});
+
+	it('arrow keys preview each result on the canvas; Escape puts the view and selection back', async () => {
+		const page = await harness.open();
+		const p = await pointIn(page, 'code');
+		await page.mouse.click(p.x, p.y);
+		await expect.poll(() => selected(page)).toEqual(['code']);
+		const before = await worldTransform(page);
+
+		await openSearch(page);
+		await page.keyboard.type('ideas');
+		await expect.poll(async () => (await resultIds(page)).slice(0, 2)).toEqual(['group-ideas', 'notes']);
+		// The top result is previewed once typing pauses.
+		await expect.poll(() => selected(page)).toEqual(['group-ideas']);
+
+		await page.keyboard.press('ArrowDown');
+		expect(await activeId(page)).toBe('notes');
+		await expect.poll(() => selected(page)).toEqual(['notes']);
+		await expect.poll(() => shownBelowPanel(page, 'notes')).toBe(true);
+		expect(await worldTransform(page)).not.toBe(before);
+
+		await page.keyboard.press('Escape');
+		await expect.poll(() => isOpen(page)).toBe(false);
+		await expect.poll(() => selected(page)).toEqual(['code']);
+		await expect.poll(() => worldTransform(page)).toBe(before);
+		expect(await highlighted(page)).toBeUndefined();
+	});
+
+	it('updates open results when the canvas changes on disk', async () => {
+		const page = await harness.open();
+		await openSearch(page);
+		await page.keyboard.type('quokka');
+		await expect.poll(() => page.locator('.search-count').textContent()).toBe('No matches');
+
+		await page.evaluate(() => {
+			const canvas = { nodes: [{ id: 'q', type: 'text', text: 'A quokka appears', x: 0, y: 0, width: 200, height: 100 }], edges: [] };
+			window.postMessage({ type: 'load', canvas, issues: [], text: JSON.stringify(canvas) }, '*');
+		});
+		await expect.poll(() => resultIds(page)).toEqual(['q']);
+	});
+
+	it('clicking a result goes there; clicking the canvas closes the search and keeps the view', async () => {
+		const page = await harness.open();
+		await openSearch(page);
+		await page.keyboard.type('snippet');
+		await expect.poll(() => resultIds(page)).toContain('code');
+		await page.locator('.search-result[data-id="code"]').click();
+		await expect.poll(() => isOpen(page)).toBe(false);
+		await expect.poll(() => selected(page)).toEqual(['code']);
+
+		await openSearch(page);
+		// The previous query is kept and selected, so typing replaces it.
+		expect(await page.locator('.search-input').inputValue()).toBe('snippet');
+		expect(await page.evaluate(() => (document.activeElement as HTMLInputElement).selectionEnd)).toBe('snippet'.length);
+		await page.mouse.click(5, 5);
+		await expect.poll(() => isOpen(page)).toBe(false);
+	});
+});

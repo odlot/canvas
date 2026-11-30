@@ -45,10 +45,20 @@ The viewer remembers your page and zoom, and it reloads in place when the file c
 | Edit | Double-click a note (<kbd>Esc</kbd> or <kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> to finish); double-click a group title or edge to label it |
 | Open | Double-click a file node (opens beside; PDFs open in the [PDF viewer](#pdf-viewer)) or a link node (opens the browser) |
 | Add files | <kbd>⌥⌘P</kbd> / <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> to fuzzy-find a workspace file (like Quick Open); Toolbar → File; or right-click files in the Explorer → **Add to Canvas** |
+| **Search** | <kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd> — see [Search](#search) |
 | Paste | URLs become link nodes, text becomes notes; copy/paste and <kbd>⌘/Ctrl</kbd>+<kbd>D</kbd> duplicate nodes |
 | Color | Toolbar color button: the 6 spec presets or a custom hex |
 | Delete | <kbd>Delete</kbd> / <kbd>Backspace</kbd> (also removes attached edges) |
 | Note → Markdown file | Select notes and click the toolbar's *Save as Markdown file* button (file with arrow) |
+
+### Search
+
+<kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd> (or **Canvas: Search Notes**) opens a fuzzy finder in the spirit of fzf. It searches line by line through notes and the content of linked Markdown and code files, plus file paths, link URLs and group labels.
+
+- Moving through results (<kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd>/<kbd>P</kbd>, <kbd>Tab</kbd>) flies the canvas to each match, selects the node and marks the matched text inside it.
+- <kbd>Enter</kbd> or a click goes there; <kbd>Esc</kbd> puts the view and selection back as they were.
+- Space-separated terms must all match. Like fzf: `'exact`, `^start`, `end$`, `!exclude`; a term with an uppercase letter is case-sensitive.
+- The previous query is kept, so <kbd>⌘F</kbd> <kbd>Enter</kbd> jumps back to the last match.
 
 ### Vault
 
