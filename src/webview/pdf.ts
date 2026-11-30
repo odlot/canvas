@@ -1,5 +1,6 @@
 import * as pdfjs from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { matchBoxes } from '../shared/pdfText';
 import { ensurePdfWorker } from './pdfWorker';
 
 declare global {
@@ -10,7 +11,7 @@ declare global {
 
 const docs = new Map<string, Promise<PDFDocumentProxy>>();
 
-function loadDocument(uri: string): Promise<PDFDocumentProxy> {
+export function loadDocument(uri: string): Promise<PDFDocumentProxy> {
 	let p = docs.get(uri);
 	if (!p) {
 		p = ensurePdfWorker(window.CANVAS_PDF_WORKER).then(async () => {
@@ -34,7 +35,11 @@ export function forgetPdf(uri: string): void {
 export class PdfView {
 	readonly el: HTMLElement;
 	private readonly canvas: HTMLCanvasElement;
+	private readonly marks: HTMLElement;
+	private readonly scroller: HTMLElement;
 	private readonly label: HTMLElement;
+	/** A search match to show once the document has loaded. */
+	private target: { page: number; needle: string } | undefined;
 	private page = 1;
 	private pages = 0;
 	private doc: PDFDocumentProxy | undefined;
@@ -52,10 +57,16 @@ export class PdfView {
 		this.label = document.createElement('span');
 		this.label.textContent = 'Loading…';
 		nav.append(prev, this.label, next);
-		const scroller = document.createElement('div');
-		scroller.className = 'pdf-page';
-		scroller.append(this.canvas);
-		this.el.append(scroller, nav);
+		this.scroller = document.createElement('div');
+		this.scroller.className = 'pdf-page';
+		// The page and, on top of it, boxes marking a search match.
+		const sheet = document.createElement('div');
+		sheet.className = 'pdf-sheet';
+		this.marks = document.createElement('div');
+		this.marks.className = 'pdf-marks';
+		sheet.append(this.canvas, this.marks);
+		this.scroller.append(sheet);
+		this.el.append(this.scroller, nav);
 		void this.load();
 	}
 
@@ -63,7 +74,11 @@ export class PdfView {
 		try {
 			this.doc = await loadDocument(this.uri);
 			this.pages = this.doc.numPages;
-			await this.render();
+			if (this.target) {
+				await this.reveal(this.target.page, this.target.needle);
+			} else {
+				await this.render();
+			}
 		} catch (err) {
 			this.label.textContent = 'Could not load PDF';
 			console.error(err);
@@ -75,7 +90,45 @@ export class PdfView {
 			return;
 		}
 		this.page = page;
+		this.marks.replaceChildren();
 		void this.render();
+	}
+
+	/** Show `page` with the text `needle` on it marked and scrolled into view (a search match). */
+	async reveal(page: number, needle: string): Promise<void> {
+		this.target = { page, needle };
+		const doc = this.doc;
+		if (!doc) {
+			return; // load() reveals it
+		}
+		this.page = Math.max(1, Math.min(this.pages, page));
+		this.marks.replaceChildren();
+		await this.render();
+		const p = await doc.getPage(this.page);
+		const viewport = p.getViewport({ scale: 1 });
+		const boxes = matchBoxes((await p.getTextContent()).items, needle, viewport);
+		if (this.target?.page !== page || this.target.needle !== needle) {
+			return; // another match was revealed meanwhile
+		}
+		this.marks.replaceChildren(
+			...boxes.map((b) => {
+				const mark = document.createElement('div');
+				mark.className = 'pdf-mark';
+				Object.assign(mark.style, { left: `${b.left * 100}%`, top: `${b.top * 100}%`, width: `${b.width * 100}%`, height: `${b.height * 100}%` });
+				return mark;
+			}),
+		);
+		const first = boxes[0];
+		if (first) {
+			const sheetHeight = this.canvas.offsetHeight;
+			this.scroller.scrollTop = first.top * sheetHeight - this.scroller.clientHeight / 3;
+		}
+	}
+
+	/** Remove search marks. */
+	clearMarks(): void {
+		this.target = undefined;
+		this.marks.replaceChildren();
 	}
 
 	/** Re-render if the node got noticeably wider (keeps text crisp after resizing). */

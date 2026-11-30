@@ -13,8 +13,10 @@
  * | `!foo`   | do not contain `foo` (also `!^`, `!$`)  |
  *
  * Terms are case-insensitive unless they contain an uppercase letter (smart
- * case). Each document is searched line by line, as `rg . | fzf` would, and a
- * term may also match the document's name (a file path, a group label).
+ * case). Terms match within a line, as in `rg . | fzf`; lines holding every
+ * term rank first, but a document also matches when its terms are spread over
+ * several lines. A term may also match the document's name (a file path, a
+ * group label). A negated term excludes the whole document.
  * Scoring follows fzf's v1 algorithm: matches on word boundaries, camelCase
  * humps and consecutive characters score higher; gaps cost.
  */
@@ -30,19 +32,26 @@ export interface SearchDoc {
 	text: string;
 }
 
+export interface HitLine {
+	/** 0-based line in `doc.text`. */
+	line: number;
+	/** The line, trimmed to a window around the match. */
+	snippet: string;
+	snippetPositions: number[];
+	/** The matched text of the line from its first to its last matched character, untrimmed. */
+	matched: string;
+}
+
 export interface SearchHit {
 	id: string;
 	/** `doc.name ?? doc.title` */
 	title: string;
 	/** Matched character indexes in `title` (only when it is the doc's name). */
 	titlePositions: number[];
-	/** 0-based line in `doc.text`, or undefined when only the name matched. */
-	line?: number;
-	/** The matched line, trimmed to a window around the match. */
-	snippet: string;
-	snippetPositions: number[];
-	/** The matched text of the line from its first to its last matched character, untrimmed. */
-	matched: string;
+	/** The matched lines in document order: one when a line holds every term, more when they are spread; none when only the name matched. */
+	lines: HitLine[];
+	/** When only the name matched: the document's first line, to show what it is. */
+	preview?: string;
 	score: number;
 }
 
@@ -76,6 +85,8 @@ const BONUS_BOUNDARY_DELIMITER = BONUS_BOUNDARY + 1;
 const maxSpan = (patternLength: number): number => patternLength * 8 + 16;
 
 export const MAX_HITS_PER_DOC = 3;
+/** Score cost of each extra line a spread match needs: one line holding every term ranks first. */
+export const SPREAD_PENALTY = 30;
 export const MAX_HITS = 100;
 const SNIPPET_LENGTH = 120;
 
@@ -412,17 +423,23 @@ interface IndexedDoc {
 export class SearchIndex {
 	private readonly docs: IndexedDoc[];
 
-	constructor(docs: readonly SearchDoc[]) {
+	/**
+	 * `previous`: an index to take prepared text from. Documents whose text is
+	 * unchanged are not split and case-folded again, which matters for big PDFs.
+	 */
+	constructor(docs: readonly SearchDoc[], previous?: SearchIndex) {
+		const prepared = new Map(previous?.docs.map((d) => [d.doc.text, d]));
 		this.docs = docs.map((doc, order) => {
-			const lines = doc.text.split(/\r?\n/);
+			const reuse = prepared.get(doc.text);
+			const lines = reuse?.lines ?? doc.text.split(/\r?\n/);
 			return {
 				doc,
 				order,
 				name: doc.name,
 				nameFolded: doc.name === undefined ? undefined : lower(doc.name),
 				lines,
-				folded: lines.map(lower),
-				textFolded: lower(doc.text),
+				folded: reuse?.folded ?? lines.map(lower),
+				textFolded: reuse?.textFolded ?? lower(doc.text),
 			};
 		});
 	}
@@ -442,71 +459,91 @@ export class SearchIndex {
 		for (const d of this.docs) {
 			hits.push(...this.searchDoc(d, positive, negative).map((h) => ({ ...h, order: d.order })));
 		}
-		hits.sort((a, b) => b.score - a.score || a.order - b.order || (a.line ?? -1) - (b.line ?? -1));
+		hits.sort((a, b) => b.score - a.score || a.order - b.order || (a.lines[0]?.line ?? -1) - (b.lines[0]?.line ?? -1));
 		return hits.slice(0, limit).map(({ order: _, ...h }) => h);
 	}
 
 	private searchDoc(d: IndexedDoc, positive: Term[], negative: Term[]): SearchHit[] {
 		const { doc } = d;
 		const title = doc.name ?? doc.title;
-		if (d.name !== undefined && negative.some((t) => excludes(t, d.name!, d.nameFolded!))) {
+		if (negative.some((t) => (d.name !== undefined && excludes(t, d.name, d.nameFolded!)) || d.lines.some((l, i) => excludes(t, l, d.folded[i])))) {
 			return [];
 		}
-		// Each term matches the name, or else must match every reported line.
+		// Each term matches the name, or else must match in the text.
 		const nameMatches = positive.map((t) => (d.name === undefined ? undefined : matchTerm(t, d.name, d.nameFolded)));
 		const lineTerms = positive.filter((t, i) => !nameMatches[i]);
 		const nameScore = nameMatches.reduce((s, m) => s + (m?.score ?? 0), 0);
 		const titlePositions = [...new Set(nameMatches.flatMap((m) => m?.positions ?? []))].sort((a, b) => a - b);
+		const hit = (lines: { line: number; positions: number[] }[], score: number): SearchHit => ({
+			id: doc.id,
+			title,
+			titlePositions,
+			lines: lines.map(({ line, positions }) => ({
+				line,
+				...snippet(d.lines[line], positions),
+				matched: d.lines[line].slice(positions[0], positions[positions.length - 1] + 1),
+			})),
+			score,
+		});
 
 		if (!lineTerms.length) {
 			// The name alone matches: one hit for the whole document.
-			const line = d.lines.findIndex((l) => l.trim() !== '');
-			const text = line >= 0 ? d.lines[line] : '';
-			return [{ id: doc.id, title, titlePositions, line: undefined, ...snippet(text, []), matched: '', score: nameScore }];
+			const first = d.lines.find((l) => NON_BLANK.test(l));
+			return [{ ...hit([], nameScore), preview: first === undefined ? undefined : snippet(first, []).snippet }];
 		}
 		// Cheap prefilter: every fuzzy term must at least be a subsequence of the whole text.
 		if (lineTerms.some((t) => t.kind === 'fuzzy' && !isSubsequence(t.caseSensitive ? doc.text : d.textFolded, t.caseSensitive ? t.text : lower(t.text)))) {
 			return [];
 		}
-		// The best few lines, best first; snippets are only made for these.
-		const best: { line: number; score: number; positions: number[] }[] = [];
+		// The best few lines holding every term, best first; snippets are only made for these.
+		const full: { line: number; score: number; positions: number[] }[] = [];
+		// Each term's best line, for when no line holds them all.
+		const single: ({ line: number } & Match)[] = [];
 		for (let i = 0; i < d.lines.length; i++) {
 			const text = d.lines[i];
 			const folded = d.folded[i];
-			if (!NON_BLANK.test(text) || negative.some((t) => excludes(t, text, folded))) {
+			if (!NON_BLANK.test(text)) {
 				continue;
 			}
 			let score = nameScore;
 			const positions = new Set<number>();
-			let ok = true;
-			for (const t of lineTerms) {
-				const m = matchTerm(t, text, folded);
+			let all = true;
+			lineTerms.forEach((t, k) => {
+				// Once a full line is found, spread matches are moot: stop at the first miss.
+				const m = all || !full.length ? matchTerm(t, text, folded) : undefined;
 				if (!m) {
-					ok = false;
-					break;
+					all = false;
+					return;
+				}
+				if (!full.length && (!single[k] || m.score > single[k].score)) {
+					single[k] = { line: i, ...m };
 				}
 				score += m.score;
 				m.positions.forEach((p) => positions.add(p));
-			}
-			if (!ok) {
+			});
+			if (!all || (full.length === MAX_HITS_PER_DOC && score <= full[full.length - 1].score)) {
 				continue;
 			}
-			if (best.length === MAX_HITS_PER_DOC && score <= best[best.length - 1].score) {
-				continue;
-			}
-			const at = best.findIndex((b) => score > b.score);
-			best.splice(at < 0 ? best.length : at, 0, { line: i, score, positions: [...positions].sort((a, b) => a - b) });
-			best.length = Math.min(best.length, MAX_HITS_PER_DOC);
+			const at = full.findIndex((b) => score > b.score);
+			full.splice(at < 0 ? full.length : at, 0, { line: i, score, positions: [...positions].sort((a, b) => a - b) });
+			full.length = Math.min(full.length, MAX_HITS_PER_DOC);
 		}
-		return best.map(({ line, score, positions }) => ({
-			id: doc.id,
-			title,
-			titlePositions,
-			line,
-			...snippet(d.lines[line], positions),
-			matched: d.lines[line].slice(positions[0], positions[positions.length - 1] + 1),
-			score,
-		}));
+		if (full.length) {
+			return full.map(({ line, score, positions }) => hit([{ line, positions }], score));
+		}
+		if (lineTerms.some((_, k) => !single[k])) {
+			return [];
+		}
+		// Every term matches, on different lines: one hit showing each of those lines.
+		const byLine = new Map<number, Set<number>>();
+		for (const m of single) {
+			const set = byLine.get(m.line) ?? new Set<number>();
+			m.positions.forEach((p) => set.add(p));
+			byLine.set(m.line, set);
+		}
+		const lines = [...byLine].sort(([a], [b]) => a - b).map(([line, set]) => ({ line, positions: [...set].sort((a, b) => a - b) }));
+		const score = nameScore + single.reduce((s, m) => s + m.score, 0) - SPREAD_PENALTY * (lines.length - 1);
+		return [hit(lines, score)];
 	}
 }
 

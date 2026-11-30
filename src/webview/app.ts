@@ -37,6 +37,7 @@ import {
 	withGroupChildren,
 } from '../shared/operations';
 import { noteTitle } from '../shared/notes';
+import { pageOfLine, pageStarts } from '../shared/pdfText';
 import type { CanvasConfig, HostToWebview, ResolvedFile, WebviewToHost } from '../shared/protocol';
 import { SearchIndex, type SearchDoc, type SearchHit } from '../shared/search';
 import { SIDES, type Canvas, type CanvasColor, type CanvasNode, type FileNode, type Side } from '../shared/types';
@@ -44,6 +45,7 @@ import { parseCanvas, type ValidationIssue } from '../shared/validate';
 import { icons } from './icons';
 import { indentEdit } from './indent';
 import { escapeHtml, highlight, renderMarkdown } from './markdown';
+import { extractPdfText, extractSvgText } from './extract';
 import { PdfView } from './pdf';
 import { findTextRange, SearchPanel } from './search';
 
@@ -85,6 +87,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 /** Name of the CSS highlight marking a search match inside a note. */
 const SEARCH_HIGHLIGHT = 'canvas-search';
 const FLIGHT_MS = 260;
+/** While PDFs are being read, open search results refresh at most this often. */
+const EXTRACT_REFRESH_MS = 400;
 /** Below this much free height under the search panel, search hits are centred in the whole view. */
 const MIN_FOCUS_HEIGHT = 240;
 
@@ -123,11 +127,24 @@ export class CanvasApp {
 	private zoomSettleTimer: ReturnType<typeof setTimeout> | undefined;
 	/** Bumped on every file change, so the search index knows when to rebuild. */
 	private filesVersion = 0;
-	private searchIndex: { canvas: Canvas; filesVersion: number; index: SearchIndex } | undefined;
+	private searchIndex: { canvas: Canvas; filesVersion: number; extractVersion: number; index: SearchIndex } | undefined;
 	/** View and selection when the search opened, restored when it is cancelled. */
 	private searchBefore: { view: Viewport; nodes: string[]; edges: string[] } | undefined;
 	/** The search result last shown on the canvas. */
 	private shownHit: SearchHit | undefined;
+	/**
+	 * Text read from PDFs and SVG images for search, by file path. `version` is
+	 * the resolved file's version it was read from; `pages` is set while a PDF is
+	 * still being read.
+	 */
+	private readonly extracted = new Map<string, { version: number; text: string; starts?: number[]; pages?: { read: number; total: number } }>();
+	/** Bumped whenever extracted text changes. */
+	private extractVersion = 0;
+	/** Files are read one at a time, in the order search asked for them. */
+	private extractQueue: Promise<void> = Promise.resolve();
+	private extractRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+	/** The PDF view showing search marks, to clear them later. */
+	private markedPdf: PdfView | undefined;
 	/** Identifies the running camera animation; bumping it stops that animation. */
 	private flight = 0;
 
@@ -211,7 +228,8 @@ export class CanvasApp {
 		this.search = new SearchPanel({
 			index: () => this.getSearchIndex(),
 			icon: (id) => this.searchIcon(id),
-			isFile: (id) => findNode(this.canvas, id)?.type === 'file',
+			where: (id, line) => this.searchWhere(id, line),
+			status: () => this.extractStatus(),
 			preview: (hit) => this.showHit(hit),
 			accept: (hit) => this.closeSearch(hit),
 			cancel: () => this.cancelSearch(),
@@ -805,7 +823,7 @@ export class CanvasApp {
 		}
 		this.viewportEl.focus({ preventScroll: true });
 		this.flight++;
-		clearSearchHighlight();
+		this.clearSearchMarks();
 		const screen = this.screenPoint(e);
 		const world = screenToWorld(this.view, screen);
 		const additive = e.shiftKey || e.metaKey || e.ctrlKey;
@@ -1416,7 +1434,7 @@ export class CanvasApp {
 	/** The index of everything searchable, rebuilt only when the canvas or a file changed. */
 	private getSearchIndex(): SearchIndex {
 		const cached = this.searchIndex;
-		if (cached?.canvas === this.canvas && cached.filesVersion === this.filesVersion) {
+		if (cached?.canvas === this.canvas && cached.filesVersion === this.filesVersion && cached.extractVersion === this.extractVersion) {
 			return cached.index;
 		}
 		const docs = this.canvas.nodes.flatMap((n): SearchDoc[] => {
@@ -1424,10 +1442,13 @@ export class CanvasApp {
 				case 'text':
 					return n.text.trim() ? [{ id: n.id, title: noteTitle(n.text), text: n.text }] : [];
 				case 'file': {
-					// Linked notes and code are searched by content, as shown on the canvas.
+					// Linked notes and code are searched by content, as shown on the canvas; PDFs and SVGs by the text in them.
 					const kind = fileKind(n.file);
-					const text = isTextKind(kind) ? (this.files.get(n.file)?.file.text ?? '') : '';
-					return [{ id: n.id, title: basename(n.file), name: n.file + (n.subpath ?? ''), text: kind === 'markdown' ? sliceMarkdown(text, n.subpath) : text }];
+					let text = isTextKind(kind) ? (this.files.get(n.file)?.file.text ?? '') : (this.extractText(n.file) ?? '');
+					if (kind === 'markdown') {
+						text = sliceMarkdown(text, n.subpath);
+					}
+					return [{ id: n.id, title: basename(n.file), name: n.file + (n.subpath ?? ''), text }];
 				}
 				case 'link':
 					return [{ id: n.id, title: n.url, name: n.url, text: '' }];
@@ -1435,9 +1456,102 @@ export class CanvasApp {
 					return n.label ? [{ id: n.id, title: n.label, name: n.label, text: '' }] : [];
 			}
 		});
-		const index = new SearchIndex(docs);
-		this.searchIndex = { canvas: this.canvas, filesVersion: this.filesVersion, index };
+		const index = new SearchIndex(docs, cached?.index);
+		this.searchIndex = { canvas: this.canvas, filesVersion: this.filesVersion, extractVersion: this.extractVersion, index };
 		return index;
+	}
+
+	/**
+	 * Text of a PDF or SVG file for search, reading it in the background the
+	 * first time it is asked for (or after it changed). Undefined for other files.
+	 */
+	private extractText(path: string): string | undefined {
+		const isPdf = fileKind(path) === 'pdf';
+		if (!isPdf && !/\.svg$/i.test(path)) {
+			return undefined;
+		}
+		const entry = this.files.get(path);
+		const current = this.extracted.get(path);
+		if (!entry?.file.uri || current?.version === entry.version) {
+			return current?.text;
+		}
+		const uri = entry.file.uri;
+		const slot: { version: number; text: string; starts?: number[]; pages?: { read: number; total: number } } = {
+			version: entry.version,
+			text: '',
+			pages: isPdf ? { read: 0, total: 0 } : undefined,
+		};
+		this.extracted.set(path, slot);
+		const stale = (): boolean => this.extracted.get(path) !== slot;
+		const changed = (): void => {
+			this.extractVersion++;
+			this.scheduleSearchRefresh();
+		};
+		this.extractQueue = this.extractQueue.then(async () => {
+			if (stale()) {
+				return;
+			}
+			try {
+				if (isPdf) {
+					await extractPdfText(
+						uri,
+						(t) => {
+							if (!stale()) {
+								slot.text = t.pages.join('\n');
+								slot.starts = pageStarts(t.pages);
+								slot.pages = t.done ? undefined : { read: t.pages.length, total: t.total };
+								changed();
+							}
+						},
+						stale,
+					);
+				} else {
+					slot.text = await extractSvgText(uri);
+				}
+			} catch (err) {
+				console.error(`Canvas: could not read text of ${path}`, err);
+			}
+			if (!stale()) {
+				slot.pages = undefined;
+				changed();
+			}
+		});
+		return current?.text;
+	}
+
+	/** Re-run an open search soon, coalescing the many updates of a PDF being read. */
+	private scheduleSearchRefresh(): void {
+		if (this.extractRefreshTimer === undefined) {
+			this.extractRefreshTimer = setTimeout(() => {
+				this.extractRefreshTimer = undefined;
+				this.search.refresh();
+			}, EXTRACT_REFRESH_MS);
+		}
+	}
+
+	/** "Reading 2 PDFs… 120/6666 pages", while any are being read. */
+	private extractStatus(): string | undefined {
+		const reading = [...this.extracted.values()].filter((e) => e.pages);
+		if (!reading.length) {
+			return undefined;
+		}
+		const read = reading.reduce((s, e) => s + e.pages!.read, 0);
+		const total = reading.reduce((s, e) => s + e.pages!.total, 0);
+		return `Reading ${reading.length === 1 ? 'PDF' : `${reading.length} PDFs`}… ${total ? `${read}/${total} pages` : ''}`.trim();
+	}
+
+	/** `:12` for a line in a text file, ` · p. 3` for a PDF page; nothing for notes and images. */
+	private searchWhere(id: string, line: number): string {
+		const n = findNode(this.canvas, id);
+		if (n?.type !== 'file') {
+			return '';
+		}
+		const kind = fileKind(n.file);
+		if (kind === 'pdf') {
+			const starts = this.extracted.get(n.file)?.starts;
+			return starts ? ` · p. ${pageOfLine(starts, line)}` : '';
+		}
+		return isTextKind(kind) ? `:${line + 1}` : '';
 	}
 
 	private searchIcon(id: string): string {
@@ -1495,7 +1609,7 @@ export class CanvasApp {
 		this.searchBefore = undefined;
 		this.shownHit = undefined;
 		this.search.close();
-		clearSearchHighlight();
+		this.clearSearchMarks();
 		if (before) {
 			// Nodes and edges deleted while searching (e.g. by an edit on disk) stay unselected.
 			this.selectOnly(before.nodes.filter((id) => findNode(this.canvas, id)));
@@ -1539,21 +1653,42 @@ export class CanvasApp {
 		requestAnimationFrame(step);
 	}
 
+	/** Remove the marks of a search match from notes and PDFs. */
+	private clearSearchMarks(): void {
+		if (typeof CSS !== 'undefined' && CSS.highlights) {
+			CSS.highlights.delete(SEARCH_HIGHLIGHT);
+		}
+		this.markedPdf?.clearMarks();
+		this.markedPdf = undefined;
+	}
+
 	/** Mark the hit's text inside its node and scroll the node's content to it. */
 	private highlightHit(hit: SearchHit): void {
-		clearSearchHighlight();
+		this.clearSearchMarks();
 		this.render(); // make sure the node's content is up to date before searching it
 		const v = this.views.get(hit.id);
-		if (!v || hit.line === undefined) {
+		const first = hit.lines[0];
+		if (!v || !first) {
+			return;
+		}
+		const node = findNode(this.canvas, hit.id);
+		if (v.pdf && node?.type === 'file') {
+			const starts = this.extracted.get(node.file)?.starts;
+			if (starts) {
+				this.markedPdf = v.pdf;
+				void v.pdf.reveal(pageOfLine(starts, first.line), first.matched);
+			}
 			return;
 		}
 		const content = v.content;
-		const range = findTextRange(content, hit.matched);
+		// Every matched line is marked; the view scrolls to the first.
+		const ranges = hit.lines.map((l) => findTextRange(content, l.matched)).filter((r): r is Range => !!r);
+		const range = ranges[0];
 		if (!range) {
 			return;
 		}
 		if (typeof Highlight !== 'undefined' && CSS.highlights) {
-			CSS.highlights.set(SEARCH_HIGHLIGHT, new Highlight(range));
+			CSS.highlights.set(SEARCH_HIGHLIGHT, new Highlight(...ranges));
 		}
 		// Rects are in (zoomed) screen pixels; scrollTop is in the node's own pixels.
 		const scale = content.getBoundingClientRect().height / (content.offsetHeight || 1) || 1;
@@ -1758,12 +1893,6 @@ export class CanvasApp {
 			custom.addEventListener('change', () => this.applyColor(custom.value.toUpperCase()));
 			el.append(custom);
 		});
-	}
-}
-
-function clearSearchHighlight(): void {
-	if (typeof CSS !== 'undefined' && CSS.highlights) {
-		CSS.highlights.delete(SEARCH_HIGHLIGHT);
 	}
 }
 

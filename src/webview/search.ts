@@ -7,8 +7,10 @@ export interface SearchHost {
 	index(): SearchIndex;
 	/** Icon markup for a node. */
 	icon(id: string): string;
-	/** Whether a hit's title is a file path, which gets a line number. */
-	isFile(id: string): boolean;
+	/** Where a line of a node is, shown after its title: `:12` in a file, ` · p. 3` in a PDF; empty in a note. */
+	where(id: string, line: number): string;
+	/** Background work that may add results, e.g. "Reading PDF… 3/40 pages"; undefined when there is none. */
+	status(): string | undefined;
 	/** Show a hit on the canvas while it is the active result. */
 	preview(hit: SearchHit): void;
 	/** Close with `hit` chosen (Enter, click). */
@@ -31,6 +33,7 @@ export class SearchPanel {
 	private readonly input: HTMLInputElement;
 	private readonly list: HTMLElement;
 	private readonly count: HTMLElement;
+	private readonly status: HTMLElement;
 	private hits: SearchHit[] = [];
 	private active = -1;
 	private previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -47,6 +50,7 @@ export class SearchPanel {
 				${icons.search}
 				<input class="search-input" type="text" spellcheck="false" autocomplete="off"
 					placeholder="Search notes and linked files…" role="combobox" aria-expanded="true" aria-controls="search-results" aria-autocomplete="list">
+				<span class="search-status"></span>
 				<span class="search-count"></span>
 			</div>
 			<ul class="search-results" id="search-results" role="listbox"></ul>
@@ -59,6 +63,7 @@ export class SearchPanel {
 		this.input = this.el.querySelector('.search-input')!;
 		this.list = this.el.querySelector('.search-results')!;
 		this.count = this.el.querySelector('.search-count')!;
+		this.status = this.el.querySelector('.search-status')!;
 		this.input.addEventListener('input', () => {
 			// Fast typing on a big canvas searches once per frame, not once per key.
 			if (!this.runPending) {
@@ -124,8 +129,9 @@ export class SearchPanel {
 			return;
 		}
 		const current = this.hits[this.active];
-		this.run(false);
-		const i = current ? this.hits.findIndex((h) => h.id === current.id && h.line === current.line) : -1;
+		// Results arriving for a query that had none (e.g. from a PDF still being read) are previewed like typed ones.
+		this.run(!current);
+		const i = current ? this.hits.findIndex((h) => h.id === current.id && h.lines[0]?.line === current.lines[0]?.line) : -1;
 		if (i >= 0) {
 			this.setActive(i, false);
 		}
@@ -152,6 +158,7 @@ export class SearchPanel {
 			: this.hits.length
 				? `${this.hits.length}${found.length > MAX_HITS ? '+' : ''} ${this.hits.length === 1 ? 'match' : 'matches'}`
 				: 'No matches';
+		this.status.textContent = this.host.status() ?? '';
 		this.el.classList.toggle('has-results', this.hits.length > 0);
 		this.el.classList.toggle('no-match', !!query.trim() && !this.hits.length);
 		if (this.hits.length) {
@@ -165,12 +172,18 @@ export class SearchPanel {
 		li.dataset.index = String(i);
 		li.dataset.id = hit.id;
 		li.setAttribute('role', 'option');
-		const line = hit.line !== undefined && this.host.isFile(hit.id) ? `<span class="result-line">:${hit.line + 1}</span>` : '';
+		const where = hit.lines.length ? this.host.where(hit.id, hit.lines[0].line) : '';
+		// A match spread over several lines shows each of them (they are few: at most one per term).
+		const snippets = hit.lines.length
+			? hit.lines.map((l) => `<span class="result-snippet">${markPositions(l.snippet, l.snippetPositions)}</span>`).join('')
+			: hit.preview
+				? `<span class="result-snippet">${escapeHtml(hit.preview)}</span>`
+				: '';
 		li.innerHTML = /* html */ `
 			<span class="result-icon">${this.host.icon(hit.id)}</span>
 			<span class="result-text">
-				<span class="result-title">${markPositions(hit.title, hit.titlePositions)}${line}</span>
-				${hit.snippet ? `<span class="result-snippet">${markPositions(hit.snippet, hit.snippetPositions)}</span>` : ''}
+				<span class="result-title">${markPositions(hit.title, hit.titlePositions)}${where ? `<span class="result-line">${escapeHtml(where)}</span>` : ''}</span>
+				${snippets}
 			</span>`;
 		return li;
 	}

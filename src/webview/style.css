@@ -300,6 +300,23 @@ svg.edges {
 	height: auto;
 }
 
+.pdf-sheet {
+	position: relative;
+}
+
+.pdf-marks {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.pdf-mark {
+	position: absolute;
+	border-radius: 2px;
+	background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.45));
+	mix-blend-mode: multiply;
+}
+
 .pdf-nav {
 	display: flex;
 	align-items: center;
@@ -975,6 +992,18 @@ body.vscode-light .hljs-symbol {
 	font-size: 12px;
 	font-variant-numeric: tabular-nums;
 	color: var(--muted);
+}
+
+.search-status {
+	flex: none;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	color: var(--muted);
+	opacity: 0.8;
+}
+
+.search-status:empty {
+	display: none;
 }
 
 .search.no-match .search-count {

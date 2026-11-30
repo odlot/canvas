@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fuzzyMatch, lower, matchTerm, MAX_HITS, MAX_HITS_PER_DOC, parseQuery, SearchIndex, snippet, type SearchDoc, type Term } from '../../src/shared/search';
+import { fuzzyMatch, lower, matchTerm, MAX_HITS, MAX_HITS_PER_DOC, SPREAD_PENALTY, parseQuery, SearchIndex, snippet, type SearchDoc, type SearchHit, type Term } from '../../src/shared/search';
 
 const term = (text: string): Term => parseQuery(text)[0];
 const score = (text: string, pattern: string): number | undefined => fuzzyMatch(text, pattern, lower(text))?.score;
@@ -105,32 +105,71 @@ describe('SearchIndex', () => {
 		{ id: 'group', title: 'Ideas', name: 'Ideas', text: '' },
 	];
 	const index = new SearchIndex(docs);
-	const ids = (q: string): (string | number | undefined)[][] => index.search(q).map((h) => [h.id, h.line]);
+	/** [doc id, matched line numbers] of each hit. */
+	const ids = (q: string): [string, number[]][] => index.search(q).map((h) => [h.id, h.lines.map((l) => l.line)]);
+	/** [line, marked characters] of each matched line of a hit. */
+	const marks = (hit: SearchHit): [number, string][] => hit.lines.map((l) => [l.line, l.snippetPositions.map((p) => l.snippet[p]).join('')]);
 
 	it('finds lines in note text and in linked file content', () => {
-		expect(ids('drag')).toEqual([['welcome', 1]]);
-		expect(ids('grp thoughts')).toEqual([['file', 1]]);
+		expect(ids('drag')).toEqual([['welcome', [1]]]);
+		expect(ids('grp thoughts')).toEqual([['file', [1]]]);
 	});
 
-	it('requires every term to match the same line (or the name)', () => {
-		expect(ids('drag pan')).toEqual([]);
+	it('a term may match the name instead of the line', () => {
 		// "notes" matches the file's path; "edges" its line.
 		const [hit] = index.search('notes edges');
-		expect([hit.id, hit.line, hit.title]).toEqual(['file', 2, 'notes/notes.md']);
+		expect([hit.id, hit.title]).toEqual(['file', 'notes/notes.md']);
 		expect(hit.titlePositions.length).toBeGreaterThan(0);
-		expect(hit.snippetPositions.map((p) => hit.snippet[p]).join('')).toBe('edges');
+		expect(marks(hit)).toEqual([[2, 'edges']]);
 	});
 
-	it('reports a single hit for a document whose name alone matches', () => {
+	it('matches terms spread over several lines of a note, showing each line', () => {
+		const [hit] = index.search('pan drag');
+		expect(hit.id).toBe('welcome');
+		// In document order, each with its own marks.
+		expect(marks(hit)).toEqual([
+			[1, 'Drag'],
+			[2, 'pan'],
+		]);
+		expect(hit.lines.map((l) => l.matched)).toEqual(['Drag', 'pan']);
+	});
+
+	it('ranks a line holding every term above the same terms spread over lines', () => {
+		const hits = new SearchIndex([
+			{ id: 'spread', title: 's', text: 'kafka\nconsumer' },
+			{ id: 'together', title: 't', text: 'kafka consumer' },
+		]).search('kafka consumer');
+		expect(hits.map((h) => h.id)).toEqual(['together', 'spread']);
+		expect(hits[0].score - hits[1].score).toBeGreaterThanOrEqual(SPREAD_PENALTY);
+	});
+
+	it('reports only full-line hits for a note that has them, not spread ones too', () => {
+		const hits = new SearchIndex([{ id: 'n', title: 'n', text: 'kafka\nconsumer\nkafka consumer' }]).search('kafka consumer');
+		expect(hits.map((h) => h.lines.map((l) => l.line))).toEqual([[2]]);
+	});
+
+	it('picks the best line for each term of a spread match', () => {
+		const [hit] = new SearchIndex([{ id: 'n', title: 'n', text: 'k_a_f_k_a\nconsumer\nkafka' }]).search('kafka consumer');
+		expect(hit.lines.map((l) => l.line)).toEqual([1, 2]);
+	});
+
+	it('needs every term somewhere in the note', () => {
+		expect(ids('drag zebra')).toEqual([]);
+	});
+
+	it('reports a single hit for a document whose name alone matches, previewing its first line', () => {
 		const hits = index.search('ideas');
-		expect(hits).toHaveLength(1);
-		expect(hits[0]).toMatchObject({ id: 'group', line: undefined, title: 'Ideas', titlePositions: [0, 1, 2, 3, 4] });
+		expect(hits).toEqual([{ id: 'group', title: 'Ideas', titlePositions: [0, 1, 2, 3, 4], lines: [], preview: undefined, score: hits[0].score }]);
+		const [file] = new SearchIndex([{ id: 'f', title: 'a.md', name: 'a.md', text: '\n  # Heading  \nbody' }]).search('a.md');
+		expect(file).toMatchObject({ lines: [], preview: '# Heading' });
 	});
 
-	it('excludes lines and documents with negated terms', () => {
-		expect(ids('notes !edges')).toEqual([['file', undefined]]);
-		expect(ids('to !pan')).toEqual(expect.not.arrayContaining([['welcome', 2]]));
+	it('excludes whole documents containing a negated term', () => {
+		expect(ids('notes !edges')).toEqual([]);
+		expect(ids('to !pan').map(([id]) => id)).not.toContain('welcome'); // "Scroll to pan"
+		expect(ids('to !zebra').map(([id]) => id)).toContain('welcome');
 		expect(ids('group !^notes/')).toEqual([]);
+		expect(ids('drag !^#')).toEqual([]); // "# Welcome" starts with #
 	});
 
 	it('ranks better matches first', () => {
@@ -145,7 +184,7 @@ describe('SearchIndex', () => {
 		const many = new SearchIndex([{ id: 'n', title: 'n', text: Array.from({ length: 10 }, (_, i) => `item **bold** ${i}`).join('\n') }]);
 		const hits = many.search('item bold');
 		expect(hits).toHaveLength(MAX_HITS_PER_DOC);
-		expect(hits[0].matched).toBe('item **bold');
+		expect(hits[0].lines[0].matched).toBe('item **bold');
 	});
 
 	it('returns nothing for an empty or negation-only query', () => {
@@ -192,5 +231,17 @@ describe('long lines', () => {
 
 	it('takes the first compact match in huge lines, where the optimal search would be too slow', () => {
 		expect(fuzzyMatch(`a_b${' '.repeat(120_000)}ab`, 'ab')?.positions).toEqual([0, 2]);
+	});
+});
+
+describe('SearchIndex reuse', () => {
+	it('reuses the prepared text of unchanged documents from a previous index', () => {
+		const big = { id: 'pdf', title: 'p', text: 'alpha\nbeta' };
+		const first = new SearchIndex([big]);
+		const second = new SearchIndex([big, { id: 'n', title: 'n', text: 'gamma' }], first);
+		const prepared = (i: SearchIndex): unknown[] => (i as unknown as { docs: { lines: unknown }[] }).docs.map((d) => d.lines);
+		expect(prepared(second)[0]).toBe(prepared(first)[0]);
+		expect(second.search('beta').map((h) => h.id)).toEqual(['pdf']);
+		expect(second.search('gamma').map((h) => h.id)).toEqual(['n']);
 	});
 });
