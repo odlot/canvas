@@ -35,7 +35,8 @@ The viewer remembers your page and zoom, and it reloads in place when the file c
 
 | Action | How |
 | --- | --- |
-| Pan | Scroll / two-finger drag, drag empty space, middle-drag, or <kbd>Space</kbd>+drag |
+| Pan | Drag empty space, middle-drag, or <kbd>Space</kbd>+drag (the wheel never pans) |
+| Scroll a node | Select it, then scroll |
 | Zoom | <kbd>Ctrl/⌘</kbd>+scroll, pinch, <kbd>+</kbd> / <kbd>-</kbd>, toolbar |
 | Fit / 100% | <kbd>Shift</kbd>+<kbd>1</kbd> / <kbd>Shift</kbd>+<kbd>0</kbd> |
 | Select | Click; <kbd>Shift</kbd>+click to add; <kbd>Shift</kbd>+drag for box select; <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> |
