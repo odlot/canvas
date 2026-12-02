@@ -54,13 +54,11 @@ The viewer remembers your page and zoom, and it reloads in place when the file c
 
 ### Search
 
-<kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd> (or **Canvas: Search Notes**) opens a fuzzy finder in the spirit of fzf. It searches notes, the content of linked Markdown and code files, the text of PDFs and SVG images, file paths, link URLs and group labels.
+<kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd> (or **Canvas: Search Notes**) opens a fuzzy finder in the spirit of fzf. It searches notes, linked Markdown and code files, the text of PDFs and SVG images, file paths, links and group labels.
 
-- Space-separated terms must all match in the same note. A line holding all of them ranks first; otherwise the result shows each line a term matched on. Like fzf: `'exact`, `^start`, `end$`; a term with an uppercase letter is case-sensitive. `!exclude` hides notes containing the term.
-- Moving through results (<kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd>/<kbd>P</kbd>, <kbd>Tab</kbd>) flies the canvas to each match, selects the node and marks the matched text inside it. For a PDF it turns to the page and marks the text there.
-- <kbd>Enter</kbd> or a click goes there; <kbd>Esc</kbd> puts the view and selection back as they were.
-- PDFs are read in the background the first time you search, with progress shown in the search bar; results fill in as pages are read. Scanned PDFs without a text layer and raster images (PNG, JPG, …) are found by file name only.
-- The previous query is kept, so <kbd>⌘F</kbd> <kbd>Enter</kbd> jumps back to the last match.
+- All words must match in the same note; lines holding all of them rank first. `'exact`, `^start`, `end$` and `!not` work as in fzf, and an uppercase letter makes a word case-sensitive.
+- <kbd>↑</kbd>/<kbd>↓</kbd> fly to each result and mark the match. <kbd>Enter</kbd> stays there, <kbd>Esc</kbd> goes back to where you were.
+- Scanned PDFs and raster images (PNG, JPG, …) are found by file name only.
 
 ### Vault
 

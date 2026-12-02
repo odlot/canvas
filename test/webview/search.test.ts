@@ -2,11 +2,18 @@ import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import type { CanvasNode } from '../../src/shared/types';
 import { pointIn, useHarness } from './harness';
+import { makePdf } from './makePdf';
 
 // The harness canvas (test/fixtures/sample.canvas) has a "welcome" note, a
 // "notes" file node linking notes.md, a code file, a link and an "Ideas" group.
 
-const harness = useHarness();
+const PAGES = 300;
+const harness = useHarness({
+	'/test/fixtures/manual.pdf': makePdf({ pages: PAGES, linesPerPage: 30, marker: { page: PAGES - 3, word: 'zebracorn' } }),
+	'/test/fixtures/topology.svg': Buffer.from(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><title>Network topology</title><text x="10" y="40">Kafka <tspan>broker</tspan></text></svg>',
+	),
+});
 
 const isOpen = (page: Page): Promise<boolean> => page.locator('.search').evaluate((el) => el.classList.contains('open'));
 const resultIds = (page: Page): Promise<string[]> => page.locator('.search-result').evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.id!));
@@ -35,6 +42,14 @@ async function shownBelowPanel(page: Page, id: string): Promise<boolean> {
 	);
 }
 
+/** Whether the marked text lies inside the visible box of `scroller`. */
+const markVisible = (page: Page, scroller: string): Promise<boolean> =>
+	page.locator(scroller).evaluate((el) => {
+		const hit = ([...CSS.highlights.get('canvas-search')!][0] as Range).getBoundingClientRect();
+		const box = el.getBoundingClientRect();
+		return hit.width > 0 && hit.top >= box.top && hit.bottom <= box.bottom;
+	});
+
 async function openSearch(page: Page): Promise<void> {
 	await page.keyboard.press('Control+f');
 	await expect.poll(() => isOpen(page)).toBe(true);
@@ -48,7 +63,6 @@ describe('search', () => {
 
 		await openSearch(page);
 		expect(await page.evaluate(() => document.activeElement?.className)).toBe('search-input');
-		expect(await page.locator('.search-count').textContent()).toMatch(/^\d+ nodes$/);
 
 		await page.keyboard.press('Escape');
 		await expect.poll(() => isOpen(page)).toBe(false);
@@ -95,7 +109,7 @@ describe('search', () => {
 		await expect.poll(async () => (await resultIds(page)).slice(0, 2)).toEqual(['group-ideas', 'notes']);
 
 		await page.fill('.search-input', 'zzzz');
-		await expect.poll(() => page.locator('.search-count').textContent()).toBe('No matches');
+		await expect.poll(() => page.locator('.search-status').textContent()).toBe('No matches');
 		expect(await resultIds(page)).toEqual([]);
 	});
 
@@ -129,7 +143,7 @@ describe('search', () => {
 		const page = await harness.open();
 		await openSearch(page);
 		await page.keyboard.type('quokka');
-		await expect.poll(() => page.locator('.search-count').textContent()).toBe('No matches');
+		await expect.poll(() => page.locator('.search-status').textContent()).toBe('No matches');
 
 		await page.evaluate(() => {
 			const canvas = { nodes: [{ id: 'q', type: 'text', text: 'A quokka appears', x: 0, y: 0, width: 200, height: 100 }], edges: [] };
@@ -143,7 +157,7 @@ describe('search', () => {
 		await openSearch(page);
 		await page.keyboard.type('snippet');
 		await expect.poll(() => resultIds(page)).toContain('code');
-		await page.locator('.search-result[data-id="code"]').click();
+		await page.locator('.search-result[data-id="code"]').first().click();
 		await expect.poll(() => isOpen(page)).toBe(false);
 		await expect.poll(() => selected(page)).toEqual(['code']);
 
@@ -198,6 +212,71 @@ describe('search', () => {
 		await expect.poll(() => highlighted(page)).toBe('connecting your thoughts');
 	});
 
+	it('does not go to a match that typing has ruled out before its preview', async () => {
+		const page = await harness.open();
+		await openSearch(page);
+		const before = await worldTransform(page);
+		await page.evaluate(async () => {
+			const input = document.querySelector<HTMLInputElement>('.search-input')!;
+			for (const query of ['snippet', 'zzzz']) {
+				input.value = query;
+				input.dispatchEvent(new Event('input'));
+				await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			}
+			await new Promise((r) => setTimeout(r, 400));
+		});
+		expect(await page.locator('.search-status').textContent()).toBe('No matches');
+		expect(await selected(page)).toEqual([]);
+		expect(await worldTransform(page)).toBe(before);
+	});
+
+	it('finds text in a PDF, turns to its page and marks it there', async () => {
+		const page = await harness.open();
+		await load(page, [fileNode('manual', 'manual.pdf')]);
+		await openSearch(page);
+		await page.keyboard.type('zebracorn');
+		await expect.poll(() => resultIds(page), { timeout: 30000 }).toEqual(['manual']);
+		expect(await page.locator('.result-title').textContent()).toBe(`manual.pdf · p. ${PAGES - 3}`);
+		await page.keyboard.press('Enter');
+		await expect.poll(() => highlighted(page)).toBe('zebracorn');
+		expect(await page.locator('.pdf-nav span').textContent()).toBe(`${PAGES - 3} / ${PAGES}`);
+		await expect.poll(() => markVisible(page, '.pdf-page')).toBe(true);
+	});
+
+	it('keeps up when moving quickly between pages of a PDF', async () => {
+		const page = await harness.open();
+		const errors: string[] = [];
+		page.on('pageerror', (e) => errors.push(e.message));
+		await openSearch(page);
+		await page.keyboard.type('sample document');
+		await expect.poll(() => page.locator('.result-title').allTextContents()).toEqual(['paper.pdf · p. 1', 'paper.pdf · p. 2']);
+		for (const key of ['ArrowDown', 'ArrowUp', 'ArrowDown']) {
+			await page.keyboard.press(key);
+		}
+		await expect.poll(() => page.locator('.node[data-id="pdf"] .pdf-nav span').textContent()).toBe('2 / 2');
+		await expect.poll(() => highlighted(page)).toMatch(/sample document/i);
+		expect(errors).toEqual([]);
+	});
+
+	it('finds the text and title of an SVG image', async () => {
+		const page = await harness.open();
+		await load(page, [fileNode('topo', 'topology.svg')]);
+		await openSearch(page);
+		await page.keyboard.type('kafka broker');
+		await expect.poll(() => page.locator('.result-snippet').allTextContents()).toEqual(['Kafka broker']);
+		await page.fill('.search-input', 'network');
+		await expect.poll(() => page.locator('.result-snippet').allTextContents()).toEqual(['Network topology']);
+	});
+
+	it('shows and marks every line when the words are on different lines', async () => {
+		const page = await harness.open();
+		await load(page, [textNode('n', '# Kafka\n\nSome text.\n\nThe consumer reads.')]);
+		await openSearch(page);
+		await page.keyboard.type('consumer kafka');
+		await expect.poll(() => page.locator('.result-snippet').allTextContents()).toEqual(['# Kafka', 'The consumer reads.']);
+		await expect.poll(() => highlighted(page)).toBe('Kafka|consumer');
+	});
+
 	it('scrolls a long note to the match', async () => {
 		const page = await harness.open();
 		const text = Array.from({ length: 80 }, (_, i) => (i === 70 ? 'the hidden quokka' : `line ${i}`)).join('\n\n');
@@ -205,16 +284,7 @@ describe('search', () => {
 		await openSearch(page);
 		await page.keyboard.type('quokka');
 		await expect.poll(() => highlighted(page)).toBe('quokka');
-		const content = page.locator('.node[data-id="long"] .node-content');
-		expect(await content.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-		// The marked text lies inside the note's visible box.
-		const inside = await content.evaluate((el) => {
-			const r = [...CSS.highlights.get('canvas-search')!][0] as Range;
-			const box = el.getBoundingClientRect();
-			const hit = r.getBoundingClientRect();
-			return hit.top >= box.top && hit.bottom <= box.bottom;
-		});
-		expect(inside).toBe(true);
+		expect(await markVisible(page, '.node[data-id="long"] .node-content')).toBe(true);
 	});
 
 	it('Escape does not restore the selection of nodes deleted meanwhile', async () => {
@@ -235,18 +305,6 @@ describe('search', () => {
 		expect(await page.locator('[data-action="delete"]').isDisabled()).toBe(true);
 	});
 
-	it('counts exactly 100 matches as 100, and more as 100+', async () => {
-		const page = await harness.open();
-		const notes = (n: number): CanvasNode[] => Array.from({ length: n }, (_, i) => textNode(`n${i}`, 'idea', 200, 100, i * 250));
-		await load(page, notes(100));
-		await openSearch(page);
-		await page.keyboard.type('idea');
-		await expect.poll(() => page.locator('.search-count').textContent()).toBe('100 matches');
-		await load(page, notes(101));
-		await expect.poll(() => page.locator('.search-count').textContent()).toBe('100+ matches');
-		expect(await page.locator('.search-result').count()).toBe(100);
-	});
-
 	it('Ctrl/⌘+F while writing a note saves the edit and opens the search', async () => {
 		const page = await harness.open();
 		const p = await pointIn(page, 'welcome');
@@ -264,6 +322,8 @@ describe('search', () => {
 function textNode(id: string, text: string, width = 200, height = 100, x = 0): CanvasNode {
 	return { id, type: 'text', text, x, y: 0, width, height };
 }
+
+const fileNode = (id: string, file: string): CanvasNode => ({ id, type: 'file', file, x: 0, y: 0, width: 300, height: 400 });
 
 /** Replace the canvas, as when its file changes on disk. */
 async function load(page: Page, nodes: CanvasNode[]): Promise<void> {
