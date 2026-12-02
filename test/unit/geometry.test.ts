@@ -7,6 +7,7 @@ import {
 	edgeGeometry,
 	facingSide,
 	fitViewport,
+	focusViewport,
 	intersects,
 	MAX_ZOOM,
 	MIN_ZOOM,
@@ -147,6 +148,29 @@ describe('viewport', () => {
 
 	it('fitViewport on an empty canvas centers the origin', () => {
 		expect(fitViewport(undefined, 800, 600)).toEqual({ x: 400, y: 300, zoom: 1 });
+	});
+
+	describe('focusViewport', () => {
+		const note = { x: 1000, y: 500, width: 200, height: 100 };
+		const screen = { x: 0, y: 0, width: 800, height: 600 };
+		const focus = (zoom: number, rect = note, area = screen): { zoom: number; center: { x: number; y: number } } => {
+			const v = focusViewport(rect, area, zoom);
+			return { zoom: v.zoom, center: screenToWorld(v, { x: area.x + area.width / 2, y: area.y + area.height / 2 }) };
+		};
+
+		it('centers the node in the area and keeps a readable current zoom', () => {
+			expect(focus(1.5)).toEqual({ zoom: 1.5, center: { x: 1100, y: 550 } });
+			expect(focus(1, note, { x: 0, y: 300, width: 800, height: 300 })).toEqual({ zoom: 1, center: { x: 1100, y: 550 } });
+		});
+
+		it('zooms in from an overview to a readable zoom', () => {
+			expect(focus(0.2).zoom).toBe(0.8);
+		});
+
+		it('zooms out so a large node fits, but not below half size', () => {
+			expect(focus(2, { x: 0, y: 0, width: 1000, height: 200 }).zoom).toBeCloseTo((800 - 80) / 1000);
+			expect(focus(1, { x: 0, y: 0, width: 400, height: 4000 }).zoom).toBe(0.5);
+		});
 	});
 });
 

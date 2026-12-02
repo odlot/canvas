@@ -75,6 +75,13 @@ export class CanvasEditorProvider implements vscode.CustomTextEditorProvider {
 		return true;
 	}
 
+	/** Open the search panel of the canvas the user is working in. Returns false when no canvas is open. */
+	search(): boolean {
+		const session = this.sessions.at(-1);
+		session?.openSearch();
+		return !!session;
+	}
+
 	private forget(session: CanvasSession): void {
 		const i = this.sessions.indexOf(session);
 		if (i >= 0) {
@@ -174,6 +181,11 @@ class CanvasSession {
 			await this.ready;
 			this.post({ type: 'insertFiles', paths: files.map((u) => this.toCanvasPath(u)) });
 		}
+	}
+
+	openSearch(): void {
+		this.panel.reveal(undefined, false);
+		this.post({ type: 'openSearch' });
 	}
 
 	private post(message: HostToWebview): void {

@@ -120,6 +120,27 @@ suite('Canvas extension', () => {
 		}
 	});
 
+	test('Search Notes is available for an open canvas', async function () {
+		this.timeout(60000);
+		await vscode.commands.executeCommand('vscode.openWith', fixture('sample.canvas'), 'canvas.editor');
+		assert.ok((await vscode.commands.getCommands(true)).includes('canvas.search'));
+		// Posts `openSearch` to the canvas; the webview side is covered by test/webview/search.test.ts.
+		await vscode.commands.executeCommand('canvas.search');
+	});
+
+	test('Cmd/Ctrl+F searches only while a canvas editor has focus', () => {
+		const ext = vscode.extensions.getExtension('odlot-marco-lutz.odlot-canvas')!;
+		const bindings = (ext.packageJSON as { contributes: { keybindings: { command: string; key: string; mac: string; when: string }[] } }).contributes.keybindings;
+		const search = bindings.find((b) => b.command === 'canvas.search');
+		assert.ok(search, 'canvas.search has a keybinding');
+		assert.deepStrictEqual([search.key, search.mac], ['ctrl+f', 'cmd+f']);
+		const when = search.when.split(/\s*&&\s*/);
+		// Find in the Explorer, terminal and other panels must keep working while a canvas is open.
+		for (const clause of ["activeCustomEditorId == 'canvas.editor'", '!sideBarFocus', '!panelFocus', '!auxiliaryBarFocus', '!inQuickOpen']) {
+			assert.ok(when.includes(clause), `when clause has ${clause}`);
+		}
+	});
+
 	test('external edits to the document keep it valid and undoable', async () => {
 		const uri = fixture('sample.canvas');
 		await vscode.commands.executeCommand('vscode.openWith', uri, 'canvas.editor');

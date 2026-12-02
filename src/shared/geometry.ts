@@ -234,6 +234,22 @@ export function fitViewport(bounds: Rect | undefined, width: number, height: num
 	return { zoom, x: width / 2 - c.x * zoom, y: height / 2 - c.y * zoom };
 }
 
+/** Zoom below which notes are hard to read; focusing a node zooms in to at least this. */
+export const READABLE_ZOOM = 0.8;
+
+/**
+ * Viewport that centers `rect` in the screen area `area` at a readable zoom:
+ * the current zoom if it is readable and the rect fits, otherwise zoomed so it
+ * fits, but never below half size (a huge node is better read than seen whole).
+ */
+export function focusViewport(rect: Rect, area: Rect, current: number, padding = 40): Viewport {
+	const fits = Math.min((area.width - padding * 2) / rect.width, (area.height - padding * 2) / rect.height);
+	const zoom = clamp(Math.min(Math.max(current, READABLE_ZOOM), fits), Math.min(0.5, current), MAX_ZOOM);
+	const c = center(rect);
+	const target = center(area);
+	return { zoom, x: target.x - c.x * zoom, y: target.y - c.y * zoom };
+}
+
 /** Topmost node under a world point. Later nodes are on top (spec: ascending z-index). */
 export function nodeAt(nodes: readonly CanvasNode[], p: Point, opts: { skipGroups?: boolean } = {}): CanvasNode | undefined {
 	for (let i = nodes.length - 1; i >= 0; i--) {

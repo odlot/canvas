@@ -65,7 +65,7 @@ describe('double-click', () => {
 		await page.mouse.dblclick(p.x, p.y);
 
 		expect(await nodeCount()).toBe(before);
-		expect(await page.locator('textarea.node-editor, input').count()).toBe(0);
+		expect(await page.locator('textarea.node-editor, input.label-editor, input.edge-label-editor').count()).toBe(0);
 		expect((await posted()).filter((m) => m.type === 'edit')).toEqual([]);
 	});
 
