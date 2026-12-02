@@ -68,7 +68,7 @@ export class SearchPanel {
 			// Fast typing on a big canvas searches once per frame, not once per key.
 			if (!this.runPending) {
 				this.runPending = true;
-				requestAnimationFrame(() => this.flush(true));
+				requestAnimationFrame(() => this.flush());
 			}
 		});
 		this.input.addEventListener('keydown', (e) => this.onKeyDown(e));
@@ -114,7 +114,7 @@ export class SearchPanel {
 	}
 
 	close(): void {
-		clearTimeout(this.previewTimer);
+		this.cancelPreview();
 		this.runPending = false;
 		this.opened = false;
 		this.el.classList.remove('open');
@@ -129,19 +129,21 @@ export class SearchPanel {
 			return;
 		}
 		const current = this.hits[this.active];
-		// Results arriving for a query that had none (e.g. from a PDF still being read) are previewed like typed ones.
-		this.run(!current);
+		// Results arriving for a query that had none (e.g. from a PDF still being read) are previewed like typed ones,
+		// and a preview that typing scheduled must survive the refresh.
+		const preview = !current || this.previewTimer !== undefined;
+		this.run(preview);
 		const i = current ? this.hits.findIndex((h) => h.id === current.id && h.lines[0]?.line === current.lines[0]?.line) : -1;
 		if (i >= 0) {
-			this.setActive(i, false);
+			this.setActive(i, preview);
 		}
 	}
 
 	/** Run a search that typing scheduled, if it has not run yet. */
-	private flush(preview: boolean): void {
+	private flush(): void {
 		if (this.runPending) {
 			this.runPending = false;
-			this.run(preview);
+			this.run(true);
 		}
 	}
 
@@ -201,16 +203,24 @@ export class SearchPanel {
 		li.setAttribute('aria-selected', 'true');
 		li.scrollIntoView({ block: 'nearest' });
 		this.input.setAttribute('aria-activedescendant', (li.id = `search-result-${i}`));
-		clearTimeout(this.previewTimer);
+		this.cancelPreview();
 		if (preview) {
 			const hit = this.hits[i];
 			// Typing waits for a pause; arrowing through results previews at once.
-			this.previewTimer = setTimeout(() => this.opened && this.host.preview(hit), PREVIEW_DELAY);
+			this.previewTimer = setTimeout(() => {
+				this.previewTimer = undefined;
+				this.host.preview(hit);
+			}, PREVIEW_DELAY);
 		}
 	}
 
-	private move(delta: number): void {
+	private cancelPreview(): void {
 		clearTimeout(this.previewTimer);
+		this.previewTimer = undefined;
+	}
+
+	private move(delta: number): void {
+		this.cancelPreview();
 		if (this.hits.length) {
 			this.setActive(this.active + delta, false);
 			this.host.preview(this.hits[this.active]);
@@ -219,7 +229,7 @@ export class SearchPanel {
 
 	private onKeyDown(e: KeyboardEvent): void {
 		e.stopPropagation();
-		this.flush(false);
+		this.flush();
 		const ctrl = e.ctrlKey && !e.metaKey && !e.altKey;
 		const key = e.key.toLowerCase();
 		if (e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey) || (ctrl && (key === 'n' || key === 'j'))) {
@@ -238,7 +248,7 @@ export class SearchPanel {
 			e.preventDefault();
 			const hit = this.hits[this.active];
 			if (hit) {
-				clearTimeout(this.previewTimer);
+				this.cancelPreview();
 				this.host.accept(hit);
 			}
 		} else if (e.key === 'Escape') {

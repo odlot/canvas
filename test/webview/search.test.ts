@@ -182,6 +182,22 @@ describe('search', () => {
 		await expect.poll(() => highlighted(page)).toBe('edgeMidpoint');
 	});
 
+	it('still previews what was typed when a file finishes loading before the preview', async () => {
+		const page = await harness.open();
+		await openSearch(page);
+		await page.fill('.search-input', 'drag nodes move');
+		await expect.poll(() => highlighted(page)).toBe('Drag nodes to move');
+		// Type and deliver a file inside the page, so the file always lands within the preview delay.
+		await page.evaluate(async () => {
+			const input = document.querySelector<HTMLInputElement>('.search-input')!;
+			input.value = 'thoughts connecting';
+			input.dispatchEvent(new Event('input'));
+			await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			window.postMessage({ type: 'file', file: { path: 'unrelated.md', exists: true, text: 'x' } }, '*');
+		});
+		await expect.poll(() => highlighted(page)).toBe('connecting your thoughts');
+	});
+
 	it('scrolls a long note to the match', async () => {
 		const page = await harness.open();
 		const text = Array.from({ length: 80 }, (_, i) => (i === 70 ? 'the hidden quokka' : `line ${i}`)).join('\n\n');
