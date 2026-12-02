@@ -100,70 +100,71 @@ const ALL_SIDES: readonly Side[] = ['right', 'left', 'bottom', 'top'];
 const OPPOSITE: Record<Side, Side> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
 
 /**
- * Route an edge between two rectangles: of all possible routes, take the one
- * that runs least through the two nodes, then the shortest one that doesn't
- * double back on itself.
- *
- * `fromSide`/`toSide` are kept as long as they allow a route at least as clear
- * as the automatic one; once the line would have to run through a node (because
- * the nodes have moved), the edge is routed automatically instead.
+ * Route an edge between two rectangles: the cheapest of the 16 ways to connect
+ * their sides. Short, direct lines are cheap; running through a node is
+ * prohibitive. `fromSide`/`toSide` are preferences: they are worth a detour
+ * about as long as going around both nodes, but no more.
  */
 export function edgeGeometry(from: Rect, to: Rect, fromSide?: Side, toSide?: Side): EdgeGeometry {
-	const fromInside = containsRect(to, from);
-	const toInside = containsRect(from, to);
-	const nested = fromInside !== toInside;
-	const route = (fs: Side, ts: Side): { geometry: EdgeGeometry; hidden: number; cost: number } => {
-		const start = sideAnchor(from, fs);
-		const end = sideAnchor(to, ts);
-		const fromNormal = sideNormal(fs, nested && toInside);
-		const toNormal = sideNormal(ts, nested && fromInside);
-		const geometry = { start, end, fromSide: fs, toSide: ts, fromNormal, toNormal, ...controlPoints(start, fromNormal, end, toNormal) };
-		// A line between a group and a node inside it necessarily runs through the group.
-		const obstacles = [...(nested && toInside ? [] : [from]), ...(nested && fromInside ? [] : [to])];
-		const { hidden, length } = measure(geometry, obstacles);
-		// How far the line has to come back after leaving a node away from the other end.
-		const back = (n: Point, p: Point, other: Point): number => Math.max(0, (p.x - other.x) * n.x + (p.y - other.y) * n.y);
-		return { geometry, hidden, cost: length + 2 * (back(fromNormal, start, end) + back(toNormal, end, start)) };
-	};
-	const best = (routes: ReturnType<typeof route>[]): ReturnType<typeof route> =>
-		routes.reduce((x, y) => (y.hidden < x.hidden || (y.hidden === x.hidden && y.cost < x.cost) ? y : x));
+	// A line between a group and a node inside it stays within the group, which is then no obstacle.
+	const fromIsGroup = containsRect(from, to) && !containsRect(to, from);
+	const toIsGroup = containsRect(to, from) && !containsRect(from, to);
+	const obstacles = [...(fromIsGroup ? [] : [from]), ...(toIsGroup ? [] : [to])];
+	const size = from.width + from.height + to.width + to.height;
 
-	const among = (from: readonly Side[], to: readonly Side[]): ReturnType<typeof route> => best(from.flatMap((fs) => to.map((ts) => route(fs, ts))));
-
-	// Automatic routes connect sides that face each other, or any two if that isn't clear (overlapping nodes).
-	const facing = best(ALL_SIDES.map((side) => route(side, nested ? side : OPPOSITE[side])));
-	const auto = facing.hidden ? among(ALL_SIDES, ALL_SIDES) : facing;
-	if (!fromSide && !toSide) {
-		return auto.geometry;
+	let best: EdgeGeometry | undefined;
+	let bestCost = Infinity;
+	for (const fs of ALL_SIDES) {
+		for (const ts of ALL_SIDES) {
+			const start = sideAnchor(from, fs);
+			const end = sideAnchor(to, ts);
+			const fromNormal = sideNormal(fs, fromIsGroup);
+			const toNormal = sideNormal(ts, toIsGroup);
+			const route = { start, end, fromSide: fs, toSide: ts, fromNormal, toNormal, ...controlPoints(start, fromNormal, end, toNormal) };
+			const facing = fromNormal.x === -toNormal.x && fromNormal.y === -toNormal.y;
+			const preferred = fs === (fromSide ?? fs) && ts === (toSide ?? ts);
+			const cost =
+				curveCost(route, obstacles) +
+				2 * (Math.max(0, -ahead(start, fromNormal, end)) + Math.max(0, -ahead(end, toNormal, start))) +
+				(facing ? 0 : size / 4) +
+				(preferred ? 0 : size);
+			if (!best || cost < bestCost) {
+				best = route;
+				bestCost = cost;
+			}
+		}
 	}
-	const fixed = among(fromSide ? [fromSide] : ALL_SIDES, toSide ? [toSide] : ALL_SIDES);
-	return (fixed.hidden <= auto.hidden ? fixed : auto).geometry;
+	return best!;
 }
 
-/** Approximate length of a curve, and how many of its sample points lie within any of the rectangles. */
-function measure(curve: Curve, obstacles: readonly Rect[]): { hidden: number; length: number } {
+/** Approximate length of a curve, with a prohibitive surcharge for every sample point inside an obstacle. */
+function curveCost(curve: Curve, obstacles: readonly Rect[]): number {
 	const steps = 16;
-	let hidden = 0;
-	let length = 0;
+	let cost = 0;
 	let prev = curve.start;
 	for (let i = 1; i <= steps; i++) {
 		const p = bezierPoint(curve, i / steps);
-		length += Math.hypot(p.x - prev.x, p.y - prev.y);
+		cost += Math.hypot(p.x - prev.x, p.y - prev.y);
 		prev = p;
 		// Strictly inside, so running along a border or ending on it is fine.
 		if (i < steps && obstacles.some((r) => p.x > r.x + 1 && p.x < r.x + r.width - 1 && p.y > r.y + 1 && p.y < r.y + r.height - 1)) {
-			hidden++;
+			cost += 1e6;
 		}
 	}
-	return { hidden, length };
+	return cost;
+}
+
+/** How far `other` lies ahead of `p` in direction `n`; negative if it lies behind. */
+function ahead(p: Point, n: Point, other: Point): number {
+	return (other.x - p.x) * n.x + (other.y - p.y) * n.y;
 }
 
 /** Bezier control points that leave `start` and enter `end` along the given directions. */
 export function controlPoints(start: Point, startNormal: Point, end: Point, endNormal: Point): { c1: Point; c2: Point } {
 	const control = (p: Point, n: Point, other: Point): Point => {
 		// Reach halfway towards the other end, so the curve never overshoots it; swing out moderately if it lies behind.
-		const ahead = (other.x - p.x) * n.x + (other.y - p.y) * n.y;
-		const k = ahead >= 0 ? clamp(ahead / 2, 24, 300) : 24 + Math.min(150, 6 * Math.sqrt(-ahead));
+		const d = ahead(p, n, other);
+		const k = d >= 0 ? clamp(d / 2, 24, 300) : 24 + Math.min(150, 6 * Math.sqrt(-d));
 		return { x: p.x + n.x * k, y: p.y + n.y * k };
 	};
 	return { c1: control(start, startNormal, end), c2: control(end, endNormal, start) };

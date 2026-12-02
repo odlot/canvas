@@ -182,7 +182,6 @@ describe('automatic routing', () => {
 		const p = await pointIn(page, node, fx, fy);
 		return Math.hypot(tip.x - p.x, tip.y - p.y) < 4;
 	};
-	const button = () => page.locator('[data-action="route"]');
 
 	/** Drags `image` from the right of `notes` to well above it. */
 	async function moveImageAboveNotes(): Promise<void> {
@@ -220,24 +219,5 @@ describe('automatic routing', () => {
 		await drag(await grip('e1', 'to'), await pointIn(page, 'notes'));
 		await page.mouse.up();
 		expect(await lastEdge('e1')).toEqual({ id: 'e1', fromNode: 'welcome', fromSide: 'right', toNode: 'notes', label: 'read more' });
-	});
-
-	it('frees a selected edge with the toolbar button', async () => {
-		expect(await button().isDisabled()).toBe(true);
-		await grip('e1', 'to');
-		await button().click();
-		expect(await lastEdge('e1')).toEqual({ id: 'e1', fromNode: 'welcome', toNode: 'notes', label: 'read more' });
-		expect(await lastEdge('e2')).toMatchObject({ fromSide: 'bottom', toSide: 'top' });
-		expect(await button().isDisabled()).toBe(true);
-	});
-
-	it('frees every edge of the selected nodes with the toolbar button', async () => {
-		const p = await pointIn(page, 'welcome');
-		await page.mouse.click(p.x, p.y);
-		await button().click();
-		for (const id of ['e1', 'e2']) {
-			const e = (await lastEdge(id))!;
-			expect([e.fromSide, e.toSide]).toEqual([undefined, undefined]);
-		}
 	});
 });

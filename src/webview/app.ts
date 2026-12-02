@@ -23,7 +23,6 @@ import {
 	addEdge,
 	addNode,
 	allIds,
-	autoRoute,
 	duplicate,
 	findNode,
 	generateId,
@@ -134,7 +133,6 @@ export class CanvasApp {
 	private readonly boxEl: HTMLElement;
 	private readonly zoomLabel: HTMLElement;
 	private readonly colorButton: HTMLButtonElement;
-	private readonly routeButton: HTMLButtonElement;
 	private readonly deleteButton: HTMLButtonElement;
 	private readonly toFileButton: HTMLButtonElement;
 	private readonly vaultButton: HTMLButtonElement;
@@ -169,7 +167,6 @@ export class CanvasApp {
 				<button data-action="group" title="Add group (around selection)">${icons.group}<span>Group</span></button>
 				<span class="sep"></span>
 				<button data-action="to-file" title="Save as Markdown file: move selected notes into files in the vault" disabled>${icons.toFile}</button>
-				<button data-action="route" title="Route edges automatically: let the selected edges, and edges of selected nodes, pick their sides as nodes move" disabled>${icons.route}</button>
 				<button data-action="color" title="Color selection" disabled>${icons.color}</button>
 				<button data-action="delete" title="Delete selection (Del)" disabled>${icons.trash}</button>
 				<span class="sep"></span>
@@ -192,7 +189,6 @@ export class CanvasApp {
 		this.boxEl = q('.box');
 		this.zoomLabel = q('.zoom-label');
 		this.colorButton = q('[data-action="color"]');
-		this.routeButton = q('[data-action="route"]');
 		this.deleteButton = q('[data-action="delete"]');
 		this.toFileButton = q('[data-action="to-file"]');
 		this.vaultButton = q('[data-action="vault"]');
@@ -709,7 +705,6 @@ export class CanvasApp {
 		const any = this.selNodes.size + this.selEdges.size > 0;
 		this.colorButton.disabled = !any || this.readonly;
 		this.deleteButton.disabled = !any || this.readonly;
-		this.routeButton.disabled = this.readonly || !this.fixedEdges().length;
 		this.toFileButton.disabled = this.readonly || !this.canvas.nodes.some((n) => n.type === 'text' && this.selNodes.has(n.id));
 		for (const b of this.root.querySelectorAll<HTMLButtonElement>('[data-action="note"],[data-action="file"],[data-action="link"],[data-action="group"]')) {
 			b.disabled = this.readonly;
@@ -1318,9 +1313,6 @@ export class CanvasApp {
 			case 'vault':
 				this.host.postMessage({ type: 'selectVault' });
 				break;
-			case 'route':
-				this.commit(autoRoute(this.canvas, this.fixedEdges()));
-				break;
 			case 'color':
 				this.openColorPopover(button);
 				break;
@@ -1340,14 +1332,6 @@ export class CanvasApp {
 				this.fit();
 				break;
 		}
-	}
-
-	/** Edges that are selected, or attached to selected nodes, and have a fixed side. */
-	private fixedEdges(): string[] {
-		const nodes = withGroupChildren(this.canvas, this.selNodes);
-		return this.canvas.edges
-			.filter((e) => (e.fromSide || e.toSide) && (this.selEdges.has(e.id) || nodes.has(e.fromNode) || nodes.has(e.toNode)))
-			.map((e) => e.id);
 	}
 
 	private clearSelection(): void {

@@ -8,7 +8,6 @@ export const icons = {
 	link: svg('<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2.2-2.2a2.6 2.6 0 0 0-3.7-3.7l-.8.8"/><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0L3.3 9a2.6 2.6 0 0 0 3.7 3.7l.8-.8"/>'),
 	group: svg('<rect x="1.8" y="3.5" width="12.4" height="10" rx="1.5" stroke-dasharray="2 1.6"/><path d="M1.8 3.5V2.2h5"/>'),
 	color: svg('<circle cx="8" cy="8" r="5.8"/><path d="M8 2.2v11.6" /><path d="M8 2.2a5.8 5.8 0 0 1 0 11.6z" fill="currentColor"/>'),
-	route: svg('<rect x="1.8" y="2" width="4.4" height="4.4" rx="1"/><rect x="9.8" y="9.6" width="4.4" height="4.4" rx="1"/><path d="M6.2 4.2H12v5.4M10.2 7.8 12 9.6l1.8-1.8"/>'),
 	trash: svg('<path d="M2.8 4.3h10.4M6.2 4.3V2.6h3.6v1.7M4.2 4.3l.7 9.1h6.2l.7-9.1"/>'),
 	minus: svg('<path d="M3.5 8h9"/>'),
 	plus: svg('<path d="M3.5 8h9M8 3.5v9"/>'),

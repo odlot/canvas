@@ -103,12 +103,17 @@ describe('edge routing', () => {
 		expect(Math.hypot(g.end.x - g.start.x, g.end.y - g.start.y)).toBeLessThan(60);
 	});
 
-	it('does not overshoot between close, offset nodes', () => {
-		const g = edgeGeometry(rect(0, 0, 300, 80), rect(150, 110, 300, 80));
-		for (const p of samples(g)) {
-			expect(p.y).toBeGreaterThanOrEqual(80);
-			expect(p.y).toBeLessThanOrEqual(110);
-		}
+	it('does not squiggle between close, offset nodes', () => {
+		const ys = samples(edgeGeometry(rect(0, 0, 300, 80), rect(150, 110, 300, 80))).map((p) => p.y);
+		expect(ys).toEqual([...ys].sort((a, b) => a - b)); // the line only ever goes down
+	});
+
+	it('keeps fixed sides for a small detour but not for doubling back', () => {
+		const a = rect(0, 0, 260, 140);
+		expect(sides(a, rect(400, 60, 260, 140), 'right', 'left')).toBe('right-left');
+		expect(sides(a, rect(400, 60, 260, 140), 'bottom', 'bottom')).toBe('bottom-bottom');
+		// Moved straight below: right-left would be a long S through the gap.
+		expect(sides(a, rect(0, 300, 260, 140), 'right', 'left')).toBe('bottom-top');
 	});
 });
 
@@ -117,14 +122,14 @@ describe('edgeGeometry', () => {
 	const b = { x: 400, y: 0, width: 100, height: 100 };
 
 	it('uses explicit sides when given', () => {
-		const g = edgeGeometry(a, b, 'bottom', 'top');
+		const g = edgeGeometry(a, b, 'bottom', 'bottom');
 		expect(g.start).toEqual({ x: 50, y: 100 });
-		expect(g.end).toEqual({ x: 450, y: 0 });
+		expect(g.end).toEqual({ x: 450, y: 100 });
 		// Control points leave perpendicular to the sides.
 		expect(g.c1.x).toBe(50);
 		expect(g.c1.y).toBeGreaterThan(100);
 		expect(g.c2.x).toBe(450);
-		expect(g.c2.y).toBeLessThan(0);
+		expect(g.c2.y).toBeGreaterThan(100);
 	});
 
 	it('chooses facing sides when omitted (spec leaves this to the app)', () => {
