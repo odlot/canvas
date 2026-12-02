@@ -214,6 +214,8 @@ describe('search', () => {
 
 	it('does not go to a match that typing has ruled out before its preview', async () => {
 		const page = await harness.open();
+		// No files: one finishing to load would refresh the results and hide a stale preview.
+		await load(page, [textNode('a', 'snippet')]);
 		await openSearch(page);
 		const before = await worldTransform(page);
 		await page.evaluate(async () => {
