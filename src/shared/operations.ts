@@ -56,6 +56,15 @@ export function updateEdge(canvas: Canvas, id: string, patch: Partial<CanvasEdge
 	};
 }
 
+/** Forget the fixed sides of edges, so they attach to whichever sides face each other as nodes move. */
+export function autoRoute(canvas: Canvas, edgeIds: Iterable<string>): Canvas {
+	let next = canvas;
+	for (const id of edgeIds) {
+		next = updateEdge(next, id, { fromSide: undefined, toSide: undefined });
+	}
+	return next;
+}
+
 /**
  * Turn a text node into a file node pointing at `file`, keeping its id (so
  * edges stay attached), geometry, color, z-order and unknown properties.

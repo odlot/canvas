@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	addEdge,
 	addNode,
+	autoRoute,
 	bringToFront,
 	duplicate,
 	generateId,
@@ -89,6 +90,16 @@ describe('operations keep the canvas spec-valid and are immutable', () => {
 	it('updateEdge patches edges', () => {
 		const c = updateEdge(base(), 'ab', { label: 'hi', toEnd: 'none' });
 		expect(c.edges[0]).toEqual({ id: 'ab', fromNode: 'a', toNode: 'b', label: 'hi', toEnd: 'none' });
+	});
+
+	it('autoRoute drops the fixed sides of the given edges only', () => {
+		const c0 = updateEdge(updateEdge(base(), 'ab', { fromSide: 'top', toSide: 'left', label: 'hi' }), 'bc', { toSide: 'top' });
+		const c = autoRoute(c0, ['ab']);
+		expect(c.edges).toEqual([
+			{ id: 'ab', fromNode: 'a', toNode: 'b', label: 'hi' },
+			{ id: 'bc', fromNode: 'b', toNode: 'c', toSide: 'top' },
+		]);
+		expect(c0.edges[0].fromSide).toBe('top');
 	});
 
 	it('removeElements cascades to attached edges', () => {

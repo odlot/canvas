@@ -15,6 +15,7 @@ import {
 	rectFromPoints,
 	screenToWorld,
 	sideAnchor,
+	sideAt,
 	snap,
 	worldToScreen,
 	zoomAt,
@@ -45,6 +46,22 @@ describe('anchors and sides', () => {
 		expect(facingSide(right, r)).toBe('left');
 		expect(facingSide(r, below)).toBe('bottom');
 		expect(facingSide(below, r)).toBe('top');
+	});
+
+	it('picks facing sides by the gap between nodes, not just their centers', () => {
+		const wide = { x: 0, y: 0, width: 400, height: 50 };
+		const offsetBelow = { x: 250, y: 150, width: 400, height: 50 };
+		expect(facingSide(wide, offsetBelow)).toBe('bottom');
+		expect(facingSide(offsetBelow, wide)).toBe('top');
+	});
+
+	it('finds a side only close to its anchor', () => {
+		const big = { x: 0, y: 0, width: 400, height: 200 };
+		expect(sideAt(big, { x: 205, y: -5 }, 14)).toBe('top');
+		expect(sideAt(big, { x: 395, y: 100 }, 14)).toBe('right');
+		expect(sideAt(big, { x: 200, y: 30 }, 14)).toBeUndefined();
+		// Zoomed far out the radius is huge in world units; the middle must stay free.
+		expect(sideAt(big, { x: 200, y: 100 }, 140)).toBeUndefined();
 	});
 });
 

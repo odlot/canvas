@@ -50,7 +50,7 @@ async function grip(id: string, tip: 'from' | 'to'): Promise<P> {
 
 describe('reconnecting edges', () => {
 	it('moves the head to another node by its grip, keeping everything else', async () => {
-		await drag(await grip('e1', 'to'), await pointIn(page, 'code', 0.9, 0.5));
+		await drag(await grip('e1', 'to'), await pointIn(page, 'code', 1, 0.5));
 		expect(await targets()).toEqual(['code']);
 		expect(await edits()).toEqual([]);
 		await page.mouse.up();
@@ -61,7 +61,7 @@ describe('reconnecting edges', () => {
 	});
 
 	it('moves the tail to another node by its grip', async () => {
-		await drag(await grip('e1', 'from'), await pointIn(page, 'link', 0.5, 0.1));
+		await drag(await grip('e1', 'from'), await pointIn(page, 'link', 0.5, 0));
 		await page.mouse.up();
 		expect(await lastEdge('e1')).toMatchObject({ fromNode: 'link', fromSide: 'top', toNode: 'notes', toSide: 'left' });
 	});
@@ -74,7 +74,7 @@ describe('reconnecting edges', () => {
 	});
 
 	it('moves the nearer end when the line itself is dragged, without selecting first', async () => {
-		await drag(await onEdge('e3', 0.7), await pointIn(page, 'pdf', 0.5, 0.05));
+		await drag(await onEdge('e3', 0.7), await pointIn(page, 'pdf', 0.5, 0));
 		await page.mouse.up();
 		// The untouched end keeps choosing its side automatically.
 		expect(await lastEdge('e3')).toEqual({ id: 'e3', fromNode: 'notes', toNode: 'pdf', toSide: 'top', fromEnd: 'arrow', toEnd: 'arrow' });
@@ -96,7 +96,8 @@ describe('reconnecting edges', () => {
 	});
 
 	it('changes nothing when dropped back where it was', async () => {
-		await drag(await grip('e3', 'to'), await pointIn(page, 'image', 0.05, 0.5));
+		const p = await grip('e3', 'to');
+		await drag(p, { x: p.x + 5, y: p.y });
 		await page.mouse.up();
 		expect(await edits()).toEqual([]);
 	});
@@ -138,6 +139,97 @@ describe('connecting nodes', () => {
 		expect(await targets()).toEqual(['code']);
 		await page.mouse.up();
 		expect(await targets()).toEqual([]);
-		expect((await edits()).at(-1)!.edges.at(-1)).toMatchObject({ fromNode: 'link', toNode: 'code' });
+		expect((await edits()).at(-1)!.edges.at(-1)).toEqual({ id: expect.any(String), fromNode: 'link', toNode: 'code' });
+	});
+
+	it('fixes the side when dropped on a side handle', async () => {
+		const box = (await page.locator('.node[data-id="link"] > .handle[data-side="left"]').boundingBox())!;
+		await drag({ x: box.x + box.width / 2, y: box.y + box.height / 2 }, await pointIn(page, 'code', 0.5, 1));
+		await page.mouse.up();
+		expect((await edits()).at(-1)!.edges.at(-1)).toEqual({ id: expect.any(String), fromNode: 'link', toNode: 'code', toSide: 'bottom' });
+	});
+
+	it('does nothing when dropped back on the node it started from, even inside a group', async () => {
+		const box = (await page.locator('.node[data-id="link"] > .handle[data-side="left"]').boundingBox())!;
+		const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+		await drag(from, { x: from.x + 80, y: from.y });
+		expect(await targets()).toEqual([]);
+		await page.mouse.up();
+		expect(await edits()).toEqual([]);
+	});
+
+	it('leaves the sides automatic when dropped on empty canvas, creating a note', async () => {
+		const box = (await page.locator('.node[data-id="pdf"] > .handle[data-side="right"]').boundingBox())!;
+		const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+		await drag(from, { x: from.x + 60, y: from.y });
+		await page.mouse.up();
+		const c = (await edits()).at(-1)!;
+		expect(c.edges.at(-1)).toEqual({ id: expect.any(String), fromNode: 'pdf', toNode: c.nodes.at(-1)!.id });
+	});
+});
+
+describe('automatic routing', () => {
+	/** Whether e3's arrowhead currently points at the given spot of a node. */
+	const endsOn = async (node: string, fx: number, fy: number): Promise<boolean> => {
+		const tip = await page
+			.locator('.edge[data-id="e3"] .edge-arrow')
+			.first()
+			.evaluate((el) => {
+				const polygon = el as unknown as SVGPolygonElement;
+				const p = polygon.points.getItem(0).matrixTransform(polygon.getScreenCTM()!);
+				return { x: p.x, y: p.y };
+			});
+		const p = await pointIn(page, node, fx, fy);
+		return Math.hypot(tip.x - p.x, tip.y - p.y) < 4;
+	};
+	const button = () => page.locator('[data-action="route"]');
+
+	/** Drags `image` from the right of `notes` to well above it. */
+	async function moveImageAboveNotes(): Promise<void> {
+		const image = await pointIn(page, 'image');
+		const notes = await pointIn(page, 'notes', 0.5, 0);
+		await drag(image, { x: notes.x, y: notes.y - 160 });
+		await page.mouse.up();
+		await frames();
+	}
+
+	it('switches sides when a node moves', async () => {
+		expect(await endsOn('image', 0, 0.5)).toBe(true);
+		await moveImageAboveNotes();
+		expect(await endsOn('image', 0.5, 1)).toBe(true);
+	});
+
+	it('keeps fixed sides when a node moves', async () => {
+		const p = await pointIn(page, 'image', 0.5, 0);
+		await drag(await grip('e3', 'to'), p);
+		await page.mouse.up();
+		await moveImageAboveNotes();
+		expect(await lastEdge('e3')).toMatchObject({ toSide: 'top' });
+		expect(await endsOn('image', 0.5, 0)).toBe(true);
+	});
+
+	it('frees a fixed end dropped on the body of its node', async () => {
+		await drag(await grip('e1', 'to'), await pointIn(page, 'notes'));
+		await page.mouse.up();
+		expect(await lastEdge('e1')).toEqual({ id: 'e1', fromNode: 'welcome', fromSide: 'right', toNode: 'notes', label: 'read more' });
+	});
+
+	it('frees a selected edge with the toolbar button', async () => {
+		expect(await button().isDisabled()).toBe(true);
+		await grip('e1', 'to');
+		await button().click();
+		expect(await lastEdge('e1')).toEqual({ id: 'e1', fromNode: 'welcome', toNode: 'notes', label: 'read more' });
+		expect(await lastEdge('e2')).toMatchObject({ fromSide: 'bottom', toSide: 'top' });
+		expect(await button().isDisabled()).toBe(true);
+	});
+
+	it('frees every edge of the selected nodes with the toolbar button', async () => {
+		const p = await pointIn(page, 'welcome');
+		await page.mouse.click(p.x, p.y);
+		await button().click();
+		for (const id of ['e1', 'e2']) {
+			const e = (await lastEdge(id))!;
+			expect([e.fromSide, e.toSide]).toEqual([undefined, undefined]);
+		}
 	});
 });

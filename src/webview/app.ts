@@ -10,11 +10,11 @@ import {
 	facingSide,
 	fitViewport,
 	intersects,
-	nearestSide,
 	nodeAt,
 	rectFromPoints,
 	screenToWorld,
 	sideAnchor,
+	sideAt,
 	sideNormal,
 	zoomAt,
 	type EdgeGeometry,
@@ -25,6 +25,7 @@ import {
 	addEdge,
 	addNode,
 	allIds,
+	autoRoute,
 	duplicate,
 	findNode,
 	generateId,
@@ -84,6 +85,8 @@ const ADD_FILE_KEYS = /Mac/.test(navigator.userAgent) ? '<kbd>⌥⌘P</kbd>' : '
 const ARROW = 12;
 /** How far outside a node (in screen pixels) an edge end can be dropped, so that side handles count as the node. */
 const DROP_MARGIN = 10;
+/** Dropping an edge end this close (in screen pixels) to a side handle fixes it to that side. */
+const PIN_RADIUS = 14;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** Default sizes for new nodes, by kind. */
@@ -133,6 +136,7 @@ export class CanvasApp {
 	private readonly boxEl: HTMLElement;
 	private readonly zoomLabel: HTMLElement;
 	private readonly colorButton: HTMLButtonElement;
+	private readonly routeButton: HTMLButtonElement;
 	private readonly deleteButton: HTMLButtonElement;
 	private readonly toFileButton: HTMLButtonElement;
 	private readonly vaultButton: HTMLButtonElement;
@@ -167,6 +171,7 @@ export class CanvasApp {
 				<button data-action="group" title="Add group (around selection)">${icons.group}<span>Group</span></button>
 				<span class="sep"></span>
 				<button data-action="to-file" title="Save as Markdown file: move selected notes into files in the vault" disabled>${icons.toFile}</button>
+				<button data-action="route" title="Route edges automatically: let the selected edges, and edges of selected nodes, pick their sides as nodes move" disabled>${icons.route}</button>
 				<button data-action="color" title="Color selection" disabled>${icons.color}</button>
 				<button data-action="delete" title="Delete selection (Del)" disabled>${icons.trash}</button>
 				<span class="sep"></span>
@@ -189,6 +194,7 @@ export class CanvasApp {
 		this.boxEl = q('.box');
 		this.zoomLabel = q('.zoom-label');
 		this.colorButton = q('[data-action="color"]');
+		this.routeButton = q('[data-action="route"]');
 		this.deleteButton = q('[data-action="delete"]');
 		this.toFileButton = q('[data-action="to-file"]');
 		this.vaultButton = q('[data-action="vault"]');
@@ -648,30 +654,33 @@ export class CanvasApp {
 		if (g?.kind === 'connect') {
 			const from = byId.get(g.from);
 			if (from) {
-				const start = sideAnchor(from, g.side);
-				const target = this.dropTarget();
-				let end = g.cursor;
-				let toSide: Side | undefined;
-				if (target) {
-					toSide = nearestSide(target, g.cursor);
-					end = sideAnchor(target, toSide);
-				}
-				pending = bezierPath({ start, end, ...controlPoints(start, g.side, end, toSide) });
+				pending = this.pendingPath(from, undefined, g.side, g.cursor);
 			}
 		} else if (g?.kind === 'reconnect' && g.moved) {
 			const edge = this.canvas.edges.find((e) => e.id === g.edgeId);
 			const fixed = edge && byId.get(fixedNode(edge, g.tip));
 			if (edge && fixed) {
-				const target = this.dropTarget();
-				const side = (g.tip === 'from' ? edge.toSide : edge.fromSide) ?? facingSide(fixed, target ?? { ...g.cursor, width: 0, height: 0 });
-				const start = sideAnchor(fixed, side);
-				const toSide = target && nearestSide(target, g.cursor);
-				const end = target && toSide ? sideAnchor(target, toSide) : g.cursor;
-				pending = bezierPath({ start, end, ...controlPoints(start, side, end, toSide) });
+				const side = g.tip === 'from' ? edge.toSide : edge.fromSide;
+				pending = this.pendingPath(fixed, side, side ?? facingSide(fixed, { ...g.cursor, width: 0, height: 0 }), g.cursor);
 			}
 		}
 		this.pendingEdge.setAttribute('d', pending);
 		this.renderEdgeGrips();
+	}
+
+	/** Line from `node` to the drop target as it would be routed there, or from `looseSide` to the cursor if there is none. */
+	private pendingPath(node: CanvasNode, side: Side | undefined, looseSide: Side, cursor: Point): string {
+		const target = this.dropTarget();
+		if (target) {
+			return bezierPath(edgeGeometry(node, target, side, this.pinnedSide(target, cursor)));
+		}
+		const start = sideAnchor(node, looseSide);
+		return bezierPath({ start, end: cursor, ...controlPoints(start, looseSide, cursor, undefined) });
+	}
+
+	/** Side an edge end dropped at `p` is fixed to: the one whose handle it hits; elsewhere the side stays automatic. */
+	private pinnedSide(target: CanvasNode, p: Point): Side | undefined {
+		return sideAt(target, p, PIN_RADIUS / this.view.zoom);
 	}
 
 	/** Show the grips when exactly one edge, and nothing else, is selected. */
@@ -710,6 +719,7 @@ export class CanvasApp {
 		const any = this.selNodes.size + this.selEdges.size > 0;
 		this.colorButton.disabled = !any || this.readonly;
 		this.deleteButton.disabled = !any || this.readonly;
+		this.routeButton.disabled = this.readonly || !this.fixedEdges().length;
 		this.toFileButton.disabled = this.readonly || !this.canvas.nodes.some((n) => n.type === 'text' && this.selNodes.has(n.id));
 		for (const b of this.root.querySelectorAll<HTMLButtonElement>('[data-action="note"],[data-action="file"],[data-action="link"],[data-action="group"]')) {
 			b.disabled = this.readonly;
@@ -1037,19 +1047,17 @@ export class CanvasApp {
 		this.render();
 	}
 
-	/** Node an in-progress edge would connect to: prefer content nodes over groups. */
-	private connectTarget(p: Point, from: string): CanvasNode | undefined {
-		const others = this.canvas.nodes.filter((n) => n.id !== from);
-		return nodeAt(others, p, { skipGroups: true }) ?? nodeAt(others, p);
+	/** Node an edge end dropped at `p` lands on: prefer content nodes over groups, and include the rim where the side handles are. */
+	private edgeNodeAt(p: Point): CanvasNode | undefined {
+		const nodes = this.canvas.nodes;
+		const margin = DROP_MARGIN / this.view.zoom;
+		return nodeAt(nodes, p, { skipGroups: true }) ?? nodeAt(nodes, p, { skipGroups: true, margin }) ?? nodeAt(nodes, p) ?? nodeAt(nodes, p, { margin });
 	}
 
 	/** Node a dragged edge end would attach to; never the node at the edge's other end. */
 	private reconnectTarget(p: Point, edgeId: string, tip: EdgeTip): CanvasNode | undefined {
 		const edge = this.canvas.edges.find((e) => e.id === edgeId);
-		const nodes = this.canvas.nodes;
-		const margin = DROP_MARGIN / this.view.zoom;
-		const target =
-			nodeAt(nodes, p, { skipGroups: true }) ?? nodeAt(nodes, p, { skipGroups: true, margin }) ?? nodeAt(nodes, p) ?? nodeAt(nodes, p, { margin });
+		const target = this.edgeNodeAt(p);
 		return edge && target?.id !== fixedNode(edge, tip) ? target : undefined;
 	}
 
@@ -1057,12 +1065,13 @@ export class CanvasApp {
 	private dropTarget(): CanvasNode | undefined {
 		const g = this.gesture;
 		if (g?.kind === 'connect') {
-			return this.connectTarget(g.cursor, g.from);
+			const target = this.edgeNodeAt(g.cursor);
+			return target?.id === g.from ? undefined : target;
 		}
 		return g?.kind === 'reconnect' && g.moved ? this.reconnectTarget(g.cursor, g.edgeId, g.tip) : undefined;
 	}
 
-	/** Attach one end of an edge to the node side at `p`; dropped on nothing, the edge stays as it was. */
+	/** Attach one end of an edge to the node at `p`, fixing its side only on a side handle; dropped on nothing, the edge stays as it was. */
 	private finishReconnect(edgeId: string, tip: EdgeTip, p: Point): void {
 		const edge = this.canvas.edges.find((e) => e.id === edgeId);
 		const old = edge && this.geometryOf(edge);
@@ -1070,18 +1079,22 @@ export class CanvasApp {
 		if (!edge || !old || !target) {
 			return;
 		}
-		const side = nearestSide(target, p);
-		const [oldNode, oldSide] = tip === 'from' ? [edge.fromNode, old.fromSide] : [edge.toNode, old.toSide];
-		if (target.id === oldNode && side === oldSide) {
+		const side = this.pinnedSide(target, p);
+		const [oldNode, oldSide, shownSide] = tip === 'from' ? [edge.fromNode, edge.fromSide, old.fromSide] : [edge.toNode, edge.toSide, old.toSide];
+		// Letting go where the end already was must not fix an automatic side.
+		if (target.id === oldNode && (side === oldSide || side === shownSide)) {
 			return;
 		}
 		this.commit(updateEdge(this.canvas, edgeId, tip === 'from' ? { fromNode: target.id, fromSide: side } : { toNode: target.id, toSide: side }));
 	}
 
 	private finishConnect(from: string, fromSide: Side, p: Point): void {
-		const target = this.connectTarget(p, from);
+		const target = this.edgeNodeAt(p);
+		if (target?.id === from) {
+			return; // dropped back on the node it started from
+		}
 		if (target) {
-			this.commit(addEdge(this.canvas, { fromNode: from, fromSide, toNode: target.id, toSide: nearestSide(target, p) }));
+			this.commit(addEdge(this.canvas, { fromNode: from, toNode: target.id, toSide: this.pinnedSide(target, p) }));
 			return;
 		}
 		const source = findNode(this.canvas, from);
@@ -1105,7 +1118,7 @@ export class CanvasApp {
 			width: w,
 			height: h,
 		};
-		const next = addEdge(addNode(this.canvas, node), { fromNode: from, fromSide, toNode: node.id, toSide });
+		const next = addEdge(addNode(this.canvas, node), { fromNode: from, toNode: node.id });
 		this.clearSelection();
 		this.selNodes.add(node.id);
 		this.newNotes.add(node.id);
@@ -1315,6 +1328,9 @@ export class CanvasApp {
 			case 'vault':
 				this.host.postMessage({ type: 'selectVault' });
 				break;
+			case 'route':
+				this.commit(autoRoute(this.canvas, this.fixedEdges()));
+				break;
 			case 'color':
 				this.openColorPopover(button);
 				break;
@@ -1334,6 +1350,14 @@ export class CanvasApp {
 				this.fit();
 				break;
 		}
+	}
+
+	/** Edges that are selected, or attached to selected nodes, and have a fixed side. */
+	private fixedEdges(): string[] {
+		const nodes = withGroupChildren(this.canvas, this.selNodes);
+		return this.canvas.edges
+			.filter((e) => (e.fromSide || e.toSide) && (this.selEdges.has(e.id) || nodes.has(e.fromNode) || nodes.has(e.toNode)))
+			.map((e) => e.id);
 	}
 
 	private clearSelection(): void {

@@ -73,16 +73,26 @@ export function nearestSide(r: Rect, p: Point): Side {
 	return best;
 }
 
+/** The side of `r` whose anchor lies within `radius` of `p`, if any. The radius is capped so small nodes keep a body. */
+export function sideAt(r: Rect, p: Point, radius: number): Side | undefined {
+	const side = nearestSide(r, p);
+	const a = sideAnchor(r, side);
+	return Math.hypot(a.x - p.x, a.y - p.y) <= Math.min(radius, Math.min(r.width, r.height) / 4) ? side : undefined;
+}
+
 /**
  * The side of `from` facing `to`, used when an edge omits `fromSide`/`toSide`.
- * Picks the dominant axis between the two centers.
+ * Picks the axis with the larger gap between the rectangles, so that e.g. wide
+ * notes stacked above each other connect vertically even when they are offset.
  */
 export function facingSide(from: Rect, to: Rect): Side {
 	const a = center(from);
 	const b = center(to);
 	const dx = b.x - a.x;
 	const dy = b.y - a.y;
-	if (Math.abs(dx) >= Math.abs(dy)) {
+	const gapX = Math.abs(dx) - (from.width + to.width) / 2;
+	const gapY = Math.abs(dy) - (from.height + to.height) / 2;
+	if (gapX >= gapY) {
 		return dx >= 0 ? 'right' : 'left';
 	}
 	return dy >= 0 ? 'bottom' : 'top';
