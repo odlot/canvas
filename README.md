@@ -42,6 +42,7 @@ The viewer remembers your page and zoom, and it reloads in place when the file c
 | Select | Click; <kbd>Shift</kbd>+click to add; <kbd>Shift</kbd>+drag for box select; <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> |
 | Move / resize | Drag a node / drag its bottom-right corner; arrow keys nudge |
 | **Connect** | Drag from a side handle onto another node. Drop on empty space to create a connected note |
+| **Reconnect** | Drag an edge near one end, or select it and drag one of its end grips, onto another node or another side. Dropping on empty space or pressing <kbd>Esc</kbd> leaves it unchanged |
 | New note | The toolbar |
 | Edit | Double-click a note (<kbd>Esc</kbd> or <kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> to finish); double-click a group title or edge to label it |
 | Open | Double-click a file node (opens beside; PDFs open in the [PDF viewer](#pdf-viewer)) or a link node (opens the browser) |

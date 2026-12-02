@@ -167,4 +167,10 @@ describe('nodeAt', () => {
 	it('can skip groups', () => {
 		expect(nodeAt(nodes, { x: 400, y: 400 }, { skipGroups: true })).toBeUndefined();
 	});
+
+	it('accepts points within the margin around a node', () => {
+		expect(nodeAt(nodes, { x: 155, y: 100 }, { skipGroups: true })).toBeUndefined();
+		expect(nodeAt(nodes, { x: 155, y: 100 }, { skipGroups: true, margin: 10 })?.id).toBe('b');
+		expect(nodeAt(nodes, { x: 165, y: 100 }, { skipGroups: true, margin: 10 })).toBeUndefined();
+	});
 });

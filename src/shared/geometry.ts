@@ -234,14 +234,18 @@ export function fitViewport(bounds: Rect | undefined, width: number, height: num
 	return { zoom, x: width / 2 - c.x * zoom, y: height / 2 - c.y * zoom };
 }
 
-/** Topmost node under a world point. Later nodes are on top (spec: ascending z-index). */
-export function nodeAt(nodes: readonly CanvasNode[], p: Point, opts: { skipGroups?: boolean } = {}): CanvasNode | undefined {
+/**
+ * Topmost node under a world point. Later nodes are on top (spec: ascending z-index).
+ * `margin` also accepts points up to that far outside a node.
+ */
+export function nodeAt(nodes: readonly CanvasNode[], p: Point, opts: { skipGroups?: boolean; margin?: number } = {}): CanvasNode | undefined {
+	const m = opts.margin ?? 0;
 	for (let i = nodes.length - 1; i >= 0; i--) {
 		const n = nodes[i];
 		if (opts.skipGroups && n.type === 'group') {
 			continue;
 		}
-		if (containsPoint(n, p)) {
+		if (containsPoint({ x: n.x - m, y: n.y - m, width: n.width + m * 2, height: n.height + m * 2 }, p)) {
 			return n;
 		}
 	}
