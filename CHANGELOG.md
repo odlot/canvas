@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Box select works inside groups: <kbd>Shift</kbd>+drag on a group's body selects the notes in it instead of moving the group. A box selects a group only when it fully encloses it.
 - Mouse wheel: a plain wheel no longer pans the canvas. Pan by dragging; <kbd>Ctrl/⌘</kbd>+wheel or pinch zooms; the wheel scrolls the content of a selected node.
 - Vault folder: the `canvas.vault` setting (or **Canvas: Select Vault Folder**) sets where canvas file paths are resolved and where new files are created.
 - Notes as Markdown files: the toolbar's *Save as Markdown file* button turns selected notes into `.md` files in the vault (`canvas.notesFolder`), and `canvas.newNoteFormat: "markdownFile"` does it automatically for new notes.
