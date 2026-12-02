@@ -1008,7 +1008,7 @@ body.vscode-light .hljs-symbol {
 	background: var(--hover);
 }
 
-.search-result.active {
+.search-result[aria-selected='true'] {
 	background: var(--vscode-list-inactiveSelectionBackground, rgba(55, 148, 255, 0.22));
 }
 

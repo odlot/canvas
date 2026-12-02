@@ -1,67 +1,91 @@
-import { fileKind, sliceMarkdown } from '../shared/fileKinds';
+import { basename, fileKind, isTextKind, sliceMarkdown } from '../shared/fileKinds';
+import { noteTitle } from '../shared/notes';
 import type { ResolvedFile } from '../shared/protocol';
 import type { Hit, SearchDoc } from '../shared/search';
-import type { CanvasNode } from '../shared/types';
+import type { CanvasNode, FileNode } from '../shared/types';
+import { icons } from './icons';
 import { loadDocument } from './pdf';
 
-/** What can be searched in one node. */
-export interface NodeDoc extends SearchDoc {
-	node: CanvasNode;
+/** Text of a file; for a PDF or SVG, `lines` grows while it is being read. */
+interface FileText extends SearchDoc {
 	/** For a PDF: the page each line is on. */
 	pages?: number[];
-	/** The file is still being read; `lines` grows meanwhile. */
 	reading?: boolean;
+}
+
+/** What can be searched in one node, and how its results are presented. */
+export interface NodeDoc extends FileText {
+	node: CanvasNode;
+	icon: string;
+	title: string;
+	/** Where in the file a line is, e.g. `:12`. */
+	where?: (line: number) => string;
 }
 
 export type NodeHit = Hit<NodeDoc>;
 
-type FileText = Pick<NodeDoc, 'lines' | 'pages' | 'reading'>;
-
-/** Text of PDFs and SVGs. A changed file arrives as a new `ResolvedFile`, so it is read again. */
+/** A changed file arrives as a new `ResolvedFile`, so it is read again. */
 const texts = new WeakMap<ResolvedFile, FileText>();
 
 /** `onProgress` is called whenever more text of a PDF or SVG has been read. */
 export function nodeDoc(node: CanvasNode, file: ResolvedFile | undefined, onProgress: () => void): NodeDoc {
 	switch (node.type) {
 		case 'text':
-			return { node, lines: ['', ...node.text.split('\n')] };
+			return { node, icon: icons.note, title: noteTitle(node.text), lines: ['', ...node.text.split('\n')] };
 		case 'link':
-			return { node, lines: [node.url] };
+			return { node, icon: icons.link, title: node.url, lines: [node.url] };
 		case 'group':
-			return { node, lines: [node.label ?? ''] };
-		case 'file': {
-			const kind = fileKind(node.file);
-			if (file?.uri && (kind === 'pdf' || /\.svg$/i.test(node.file))) {
-				return { node, ...readText(file, kind === 'pdf' ? readPdf : readSvg, onProgress) };
-			}
-			const text = file?.text ?? '';
-			return { node, lines: [node.file + (node.subpath ?? ''), ...(kind === 'markdown' ? sliceMarkdown(text, node.subpath) : text).split('\n')] };
-		}
+			return { node, icon: icons.group, title: node.label ?? '', lines: [node.label ?? ''] };
+		case 'file':
+			return fileDoc(node, file, onProgress);
 	}
 }
 
-function readText(file: ResolvedFile, read: (uri: string, text: FileText, onProgress: () => void) => Promise<void>, onProgress: () => void): FileText {
-	let text = texts.get(file);
-	if (!text) {
-		const started: FileText = (text = { lines: [file.path], reading: true });
-		texts.set(file, started);
-		void read(file.uri!, started, onProgress)
-			.catch((err) => console.error(`Canvas: could not read the text of ${file.path}`, err))
-			.then(() => {
-				started.reading = false;
-				onProgress();
-			});
+function fileDoc(node: FileNode, file: ResolvedFile | undefined, onProgress: () => void): NodeDoc {
+	const kind = fileKind(node.file);
+	const doc = { node, icon: kind === 'markdown' ? icons.note : icons.file, title: basename(node.file) };
+	if (file?.uri && kind === 'pdf') {
+		const text = readText(file, readPdf, onProgress);
+		return { ...doc, ...text, where: (line) => ` · p. ${text.pages![line]}` };
 	}
+	if (file?.uri && /\.svg$/i.test(node.file)) {
+		return { ...doc, ...readText(file, readSvg, onProgress) };
+	}
+	const name = node.file + (node.subpath ?? '');
+	const text = (isTextKind(kind) && file?.text) || '';
+	if (kind === 'markdown' && node.subpath) {
+		// Lines of a section are not numbered like the file's.
+		return { ...doc, lines: [name, ...sliceMarkdown(text, node.subpath).split('\n')] };
+	}
+	// The name is line 0, so line n of the file is line n here.
+	return { ...doc, lines: [name, ...text.split('\n')], where: (line) => `:${line}` };
+}
+
+type Reader = (uri: string, text: FileText, onProgress: () => void) => Promise<void>;
+
+function readText(file: ResolvedFile, read: Reader, onProgress: () => void): FileText {
+	const known = texts.get(file);
+	if (known) {
+		return known;
+	}
+	const text: FileText = { lines: [file.path], reading: true };
+	texts.set(file, text);
+	void read(file.uri!, text, onProgress)
+		.catch((err) => console.error(`Canvas: could not read the text of ${file.path}`, err))
+		.then(() => {
+			text.reading = false;
+			onProgress();
+		});
 	return text;
 }
 
-async function readPdf(uri: string, text: FileText, onProgress: () => void): Promise<void> {
+const readPdf: Reader = async (uri, text, onProgress) => {
 	const pages = (text.pages = [0]);
 	const doc = await loadDocument(uri);
 	for (let n = 1; n <= doc.numPages; n++) {
 		const { items } = await (await doc.getPage(n)).getTextContent();
-		const lines = items.map((i) => ('str' in i ? i.str + (i.hasEOL ? '\n' : '') : '')).join('').split('\n');
-		for (const line of lines) {
+		const pageText = items.map((i) => ('str' in i ? i.str + (i.hasEOL ? '\n' : '') : '')).join('');
+		for (const line of pageText.split('\n')) {
 			text.lines.push(line);
 			pages.push(n);
 		}
@@ -69,40 +93,11 @@ async function readPdf(uri: string, text: FileText, onProgress: () => void): Pro
 			onProgress();
 		}
 	}
-}
+};
 
-async function readSvg(uri: string, text: FileText): Promise<void> {
+const readSvg: Reader = async (uri, text) => {
 	const svg = new DOMParser().parseFromString(await (await fetch(uri)).text(), 'image/svg+xml');
 	for (const el of svg.querySelectorAll('text, title, desc')) {
 		text.lines.push(el.textContent!.replace(/\s+/g, ' ').trim());
 	}
-}
-
-/** Markdown syntax and whitespace, which differ between a source line and its rendering. */
-const IGNORED = /[\s*_`~#>[\]()|\\]/;
-
-/** Find `needle`, text from a source line, in the text rendered inside `root`. */
-export function findTextRange(root: Element, needle: string): Range | undefined {
-	const target = [...needle].filter((c) => !IGNORED.test(c)).join('');
-	let text = '';
-	const at: [Text, number][] = [];
-	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-	while (walker.nextNode()) {
-		const node = walker.currentNode as Text;
-		for (let i = 0; i < node.data.length; i++) {
-			if (!IGNORED.test(node.data[i])) {
-				text += node.data[i];
-				at.push([node, i]);
-			}
-		}
-	}
-	const start = target.length > 1 ? text.indexOf(target) : -1;
-	if (start < 0) {
-		return undefined;
-	}
-	const range = document.createRange();
-	range.setStart(...at[start]);
-	const [node, i] = at[start + target.length - 1];
-	range.setEnd(node, i + 1);
-	return range;
-}
+};

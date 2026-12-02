@@ -1,5 +1,3 @@
-import { basename, fileKind } from '../shared/fileKinds';
-import { noteTitle } from '../shared/notes';
 import { search } from '../shared/search';
 import { icons } from './icons';
 import { escapeHtml } from './markdown';
@@ -17,6 +15,17 @@ const MAX_SHOWN = 100;
 /** The canvas moves to the top result once typing pauses this long. */
 const PREVIEW_DELAY = 120;
 
+/** How far each key moves through the results. */
+const STEPS: Record<string, number> = {
+	ArrowDown: 1, Tab: 1, 'Ctrl+n': 1, 'Ctrl+j': 1, PageDown: 8,
+	ArrowUp: -1, 'Shift+Tab': -1, 'Ctrl+p': -1, 'Ctrl+k': -1, PageUp: -8,
+};
+
+/** ⌘F or Ctrl+F. */
+export function isFindKey(e: KeyboardEvent): boolean {
+	return (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f';
+}
+
 /** The search bar: a fuzzy finder over the canvas, fading in at the top centre. */
 export class SearchPanel {
 	readonly el = document.createElement('div');
@@ -32,10 +41,11 @@ export class SearchPanel {
 		this.el.innerHTML = /* html */ `
 			<div class="search-box">
 				${icons.search}
-				<input class="search-input" spellcheck="false" placeholder="Search notes and linked files…" aria-label="Search notes">
+				<input class="search-input" spellcheck="false" placeholder="Search notes and linked files…"
+					aria-label="Search notes" role="combobox" aria-expanded="true" aria-controls="search-results">
 				<span class="search-status" role="status"></span>
 			</div>
-			<ul class="search-results"></ul>
+			<ul class="search-results" id="search-results" role="listbox"></ul>
 			<div class="search-help"><span>↑↓ navigate</span><span>↵ go to</span><span>esc close</span><code>'exact ^start end$ !not</code></div>`;
 		this.input = this.el.querySelector('input')!;
 		this.list = this.el.querySelector('ul')!;
@@ -47,6 +57,14 @@ export class SearchPanel {
 			this.previewTimer = setTimeout(() => this.show(), PREVIEW_DELAY);
 		});
 		this.input.addEventListener('keydown', (e) => this.onKeyDown(e));
+		this.input.addEventListener('blur', () => {
+			// Leaving for another app keeps the panel; leaving for the canvas closes it.
+			setTimeout(() => {
+				if (document.hasFocus() && document.activeElement !== this.input) {
+					this.close(false);
+				}
+			});
+		});
 		this.el.addEventListener('pointerdown', (e) => {
 			e.stopPropagation();
 			if (e.target !== this.input) {
@@ -60,14 +78,6 @@ export class SearchPanel {
 				this.accept();
 			}
 		});
-		this.input.addEventListener('blur', () => {
-			// Leaving for another app keeps the panel; leaving for the canvas closes it.
-			setTimeout(() => {
-				if (document.hasFocus() && document.activeElement !== this.input) {
-					this.close(false);
-				}
-			});
-		});
 	}
 
 	get isOpen(): boolean {
@@ -79,19 +89,19 @@ export class SearchPanel {
 		this.el.classList.add('open');
 		this.input.focus();
 		this.input.select();
-		this.run();
+		this.refresh();
 	}
 
-	/** The searched content changed: search again, keeping the active result. */
+	/** The searched content may have changed: search again, keeping the active result. */
 	refresh(): void {
 		if (!this.isOpen) {
 			return;
 		}
 		const before = this.hits[this.active];
 		this.run();
-		const i = this.hits.findIndex((h) => h.doc.node.id === before?.doc.node.id && h.lines[0].line === before.lines[0].line);
-		this.setActive(Math.max(0, i));
-		if (!before) {
+		if (before) {
+			this.setActive(this.hits.findIndex((h) => h.doc.node.id === before.doc.node.id && h.lines[0].line === before.lines[0].line));
+		} else {
 			this.show();
 		}
 	}
@@ -110,16 +120,20 @@ export class SearchPanel {
 		const found = search(docs, query);
 		this.hits = found.slice(0, MAX_SHOWN);
 		this.list.innerHTML = this.hits.map(renderHit).join('');
-		const count = found.length ? `${found.length} ${found.length === 1 ? 'match' : 'matches'}` : 'No matches';
-		this.status.textContent = [docs.some((d) => d.reading) ? 'Reading files…' : '', query && count].filter(Boolean).join(' ');
+		const reading = docs.some((d) => d.reading) ? 'Reading files… ' : '';
+		const count = found.length === 1 ? '1 match' : `${found.length || 'No'} matches`;
+		this.status.textContent = reading + (query && count);
 		this.setActive(0);
 	}
 
+	/** Make the `i`th result the active one, or the nearest there is. */
 	private setActive(i: number): void {
-		this.list.children[this.active]?.classList.remove('active');
+		this.list.children[this.active]?.setAttribute('aria-selected', 'false');
 		this.active = Math.max(0, Math.min(this.hits.length - 1, i));
-		this.list.children[this.active]?.classList.add('active');
-		this.list.children[this.active]?.scrollIntoView({ block: 'nearest' });
+		const li = this.list.children[this.active];
+		li?.setAttribute('aria-selected', 'true');
+		li?.scrollIntoView({ block: 'nearest' });
+		this.input.setAttribute('aria-activedescendant', li?.id ?? '');
 	}
 
 	private show(): void {
@@ -139,16 +153,18 @@ export class SearchPanel {
 
 	private onKeyDown(e: KeyboardEvent): void {
 		e.stopPropagation();
-		const key = e.ctrlKey ? `Ctrl+${e.key}` : e.shiftKey ? `Shift+${e.key}` : e.key;
-		const step = { ArrowDown: 1, Tab: 1, 'Ctrl+n': 1, 'Ctrl+j': 1, ArrowUp: -1, 'Shift+Tab': -1, 'Ctrl+p': -1, 'Ctrl+k': -1, PageDown: 8, PageUp: -8 }[key];
-		if (step) {
-			this.setActive(this.active + step);
+		if (e.isComposing) {
+			return; // Enter, Escape and arrows belong to the input method
+		}
+		const key = (e.ctrlKey ? 'Ctrl+' : e.shiftKey ? 'Shift+' : '') + e.key;
+		if (key in STEPS) {
+			this.setActive(this.active + STEPS[key]);
 			this.show();
 		} else if (key === 'Enter') {
 			this.accept();
 		} else if (key === 'Escape') {
 			this.close(true);
-		} else if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+		} else if (isFindKey(e)) {
 			this.input.select();
 		} else {
 			return;
@@ -157,21 +173,15 @@ export class SearchPanel {
 	}
 }
 
-function renderHit({ doc, lines }: NodeHit): string {
-	const { node, pages } = doc;
-	const isText = node.type === 'text';
+function renderHit({ doc, lines }: NodeHit, i: number): string {
 	const name = lines.find((l) => l.line === 0);
 	const body = lines.filter((l) => l.line > 0);
-	const line = body[0]?.line;
-	// Line 0 is the name, so line n of a file is its nth.
-	const where = !line || node.type !== 'file' ? '' : pages ? ` · p. ${pages[line]}` : fileKind(node.file) === 'image' ? '' : `:${line}`;
-	const icon = node.type === 'file' && fileKind(node.file) !== 'markdown' ? icons.file : node.type === 'link' ? icons.link : node.type === 'group' ? icons.group : icons.note;
-	const title = isText ? escapeHtml(noteTitle(node.text)) : name || node.type !== 'file' ? mark(doc.lines[0], name?.positions ?? []) : escapeHtml(basename(node.file));
+	const where = body.length ? (doc.where?.(body[0].line) ?? '') : '';
 	return /* html */ `
-		<li class="search-result" data-id="${escapeHtml(node.id)}">
-			${icon}
+		<li class="search-result" id="search-result-${i}" role="option" aria-selected="false" data-id="${escapeHtml(doc.node.id)}">
+			${doc.icon}
 			<div>
-				<div class="result-title">${title}<span class="result-where">${where}</span></div>
+				<div class="result-title">${name ? mark(doc.lines[0], name.positions) : escapeHtml(doc.title)}<span class="result-where">${where}</span></div>
 				${body.map((l) => `<div class="result-snippet">${mark(doc.lines[l.line], l.positions)}</div>`).join('')}
 			</div>
 		</li>`;

@@ -126,30 +126,24 @@ function toHit<D extends SearchDoc>(doc: D, matches: LineMatch[]): Hit<D> {
 
 /** The best lines matching every term or, if there are none, each term's best line as one hit. */
 function searchDoc<D extends SearchDoc>(doc: D, terms: Matcher[]): Hit<D>[] {
-	const full: LineMatch[][] = [];
 	const best: LineMatch[] = [];
-	doc.lines.forEach((text, line) => {
-		const matches: LineMatch[] = [];
-		terms.forEach((match, i) => {
+	const byLine: LineMatch[][] = doc.lines.map(() => []);
+	for (const match of terms) {
+		const found = doc.lines.flatMap((text, line) => {
 			const m = match(text);
-			if (m) {
-				matches.push({ ...m, line });
-				if (!best[i] || m.score > best[i].score) {
-					best[i] = { ...m, line };
-				}
-			}
+			return m ? [{ ...m, line }] : [];
 		});
-		if (matches.length === terms.length) {
-			full.push(matches);
+		if (!found.length) {
+			return [];
 		}
-	});
-	if (full.length) {
-		return full
-			.map((matches) => toHit(doc, matches))
-			.sort((a, b) => b.score - a.score)
-			.slice(0, MAX_HITS_PER_DOC);
+		best.push(found.reduce((a, b) => (b.score > a.score ? b : a)));
+		found.forEach((m) => byLine[m.line].push(m));
 	}
-	return terms.every((_, i) => best[i]) ? [toHit(doc, best)] : [];
+	const full = byLine.filter((matches) => matches.length === terms.length);
+	return (full.length ? full : [best])
+		.map((matches) => toHit(doc, matches))
+		.sort((a, b) => b.score - a.score)
+		.slice(0, MAX_HITS_PER_DOC);
 }
 
 /** All hits for `query`, best first. */

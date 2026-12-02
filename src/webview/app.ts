@@ -41,8 +41,9 @@ import { icons } from './icons';
 import { indentEdit } from './indent';
 import { escapeHtml, highlight, renderMarkdown } from './markdown';
 import { PdfView } from './pdf';
-import { SearchPanel } from './search';
-import { findTextRange, nodeDoc, type NodeHit } from './searchText';
+import { isFindKey, SearchPanel } from './search';
+import { clearMatches, markMatches } from './searchMark';
+import { nodeDoc, type NodeHit } from './searchText';
 
 export interface HostApi {
 	postMessage(message: WebviewToHost): void;
@@ -79,8 +80,6 @@ const DRAG_THRESHOLD = 3;
 const ADD_FILE_KEYS = /Mac/.test(navigator.userAgent) ? '<kbd>⌥⌘P</kbd>' : '<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>';
 const ARROW = 12;
 const SVG_NS = 'http://www.w3.org/2000/svg';
-/** CSS highlight marking a search match (see style.css). */
-const SEARCH_HIGHLIGHT = 'canvas-search';
 
 /** Default sizes for new nodes, by kind. */
 const SIZES: Record<string, [number, number]> = {
@@ -92,8 +91,6 @@ const SIZES: Record<string, [number, number]> = {
 	other: [300, 80],
 	link: [340, 110],
 };
-
-const isFind = (e: KeyboardEvent): boolean => (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f';
 
 export class CanvasApp {
 	private canvas: Canvas = { nodes: [], edges: [] };
@@ -1101,7 +1098,7 @@ export class CanvasApp {
 			return;
 		}
 		const mod = e.metaKey || e.ctrlKey;
-		if (isFind(e)) {
+		if (isFindKey(e)) {
 			e.preventDefault();
 			this.openSearch();
 			return;
@@ -1414,31 +1411,22 @@ export class CanvasApp {
 		const view = fitViewport(node, r.width, r.height - top - 50);
 		this.flyTo({ ...view, y: view.y + top });
 
-		const body = hit.lines.filter((l) => l.line > 0);
 		const v = this.views.get(node.id);
+		const body = hit.lines.filter((l) => l.line > 0);
 		if (!v || !body.length) {
 			return;
 		}
 		if (pages) {
 			await v.pdf?.showPage(pages[body[0].line]);
-			if (this.shownHit !== hit) {
-				return;
-			}
 		}
-		const ranges = body.flatMap((l) => findTextRange(v.content, lines[l.line].slice(l.positions[0], l.positions.at(-1)! + 1)) ?? []);
-		if (!ranges.length) {
-			return;
+		if (this.shownHit === hit) {
+			markMatches(v.content, body.map((l) => lines[l.line].slice(l.positions[0], l.positions.at(-1)! + 1)));
 		}
-		CSS.highlights.set(SEARCH_HIGHLIGHT, new Highlight(...ranges));
-		const scroller = v.content.querySelector<HTMLElement>('.pdf-page') ?? v.content;
-		const box = scroller.getBoundingClientRect();
-		// Rects are in zoomed screen pixels, scrollTop in the node's own.
-		scroller.scrollTop += (ranges[0].getBoundingClientRect().top - box.top) * (scroller.offsetHeight / box.height) - scroller.clientHeight / 3;
 	}
 
 	private clearHit(): void {
 		this.shownHit = undefined;
-		CSS.highlights.delete(SEARCH_HIGHLIGHT);
+		clearMatches();
 	}
 
 	/** Move the camera to `view`, animated by the CSS transition of `.flying`. */
@@ -1494,7 +1482,7 @@ export class CanvasApp {
 			if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
 				e.preventDefault();
 				ta.blur();
-			} else if (isFind(e)) {
+			} else if (isFindKey(e)) {
 				e.preventDefault();
 				this.openSearch();
 			} else if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {

@@ -22,6 +22,33 @@ describe('terms', () => {
 		expect(positions('hello', 'hx')).toBeUndefined();
 	});
 
+	it('are matched in the best way there is (checked by brute force)', () => {
+		/** Best score of matching `pattern` in `text` from scratch, with the rules of src/shared/search.ts. */
+		const best = (text: string, pattern: string, from = 0, prev = -1): number => {
+			if (!pattern) {
+				return 0;
+			}
+			let score = -Infinity;
+			for (let at = from; at < text.length; at++) {
+				const gap = at - prev - 1;
+				if (text[at] === pattern[0] && (prev < 0 || gap <= 15)) {
+					const step = prev < 0 ? 0 : gap ? -gap / 2 : 4;
+					const wordStart = at === 0 || text[at - 1] === ' ' ? 4 : 0;
+					score = Math.max(score, 4 + step + wordStart + best(text, pattern.slice(1), at + 1, at));
+				}
+			}
+			return score;
+		};
+		let seed = 1;
+		const random = (n: number): number => (seed = (seed * 16807) % 2147483647) % n;
+		const word = (length: number, chars: string): string => Array.from({ length }, () => chars[random(chars.length)]).join('');
+		for (let i = 0; i < 2000; i++) {
+			const text = word(random(30), 'abc  x');
+			const pattern = word(1 + random(4), 'abc');
+			expect(search([{ lines: [text] }], pattern)[0]?.score ?? -Infinity, `"${pattern}" in "${text}"`).toBe(best(text, pattern));
+		}
+	});
+
 	it('do not match characters scattered over a long line', () => {
 		expect(positions(`a${'x'.repeat(60)}b`, 'ab')).toBeUndefined();
 		expect(positions(`a${'x'.repeat(60)}b ab`, 'ab')).toEqual([63, 64]);
