@@ -42,7 +42,7 @@ The viewer remembers your page and zoom, and it reloads in place when the file c
 | Select | Click; <kbd>Shift</kbd>+click to add; <kbd>Shift</kbd>+drag for box select; <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> |
 | Move / resize | Drag a node / drag its bottom-right corner; arrow keys nudge |
 | **Connect** | Drag from a side handle onto another node. Drop on empty space to create a connected note |
-| **Edge routing** | Edges re-route to the sides facing each other as nodes move. Drop an edge end on a side handle to fix it to that side; drop it on the node's body to make it automatic again. The toolbar's *Route edges automatically* button does this for all selected edges and all edges of selected nodes (<kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> first for the whole canvas) |
+| **Edge routing** | Edges re-route to the sides facing each other as nodes move. Drop an edge end on a side handle to fix it to that side; drop it on the node's body to make it automatic again. A fixed side gives way while the line would otherwise run through one of its nodes, and returns once there is room. The toolbar's *Route edges automatically* button does this for all selected edges and all edges of selected nodes (<kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> first for the whole canvas) |
 | **Reconnect** | Drag an edge near one end, or select it and drag one of its end grips, onto another node or another side. Dropping on empty space or pressing <kbd>Esc</kbd> leaves it unchanged |
 | New note | The toolbar |
 | Edit | Double-click a note (<kbd>Esc</kbd> or <kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> to finish); double-click a group title or edge to label it |

@@ -199,12 +199,20 @@ describe('automatic routing', () => {
 		expect(await endsOn('image', 0.5, 1)).toBe(true);
 	});
 
-	it('keeps fixed sides when a node moves', async () => {
-		const p = await pointIn(page, 'image', 0.5, 0);
-		await drag(await grip('e3', 'to'), p);
+	it('lets a fixed side give way while the line would run through the node, and restores it afterwards', async () => {
+		await drag(await grip('e3', 'to'), await pointIn(page, 'image', 0.5, 0));
 		await page.mouse.up();
+		await frames();
+		expect(await endsOn('image', 0.5, 0)).toBe(true);
+		const home = await pointIn(page, 'image', 0.5, 0.9);
+
 		await moveImageAboveNotes();
+		expect(await endsOn('image', 0.5, 1)).toBe(true);
 		expect(await lastEdge('e3')).toMatchObject({ toSide: 'top' });
+
+		await drag(await pointIn(page, 'image', 0.5, 0.9), home);
+		await page.mouse.up();
+		await frames();
 		expect(await endsOn('image', 0.5, 0)).toBe(true);
 	});
 

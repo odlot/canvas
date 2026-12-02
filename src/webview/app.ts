@@ -5,9 +5,7 @@ import {
 	bezierPath,
 	bezierPoint,
 	boundingBox,
-	controlPoints,
 	edgeGeometry,
-	facingSide,
 	fitViewport,
 	intersects,
 	nodeAt,
@@ -586,11 +584,8 @@ export class CanvasApp {
 			const toArrow = (e.toEnd ?? 'arrow') === 'arrow';
 			const fromArrow = (e.fromEnd ?? 'none') === 'arrow';
 			// Stop the line at the arrow's base so it doesn't poke through the tip.
-			const inset = (p: Point, side: Side): Point => {
-				const n = sideNormal(side);
-				return { x: p.x + n.x * ARROW * 0.8, y: p.y + n.y * ARROW * 0.8 };
-			};
-			const line = { ...g, start: fromArrow ? inset(g.start, g.fromSide) : g.start, end: toArrow ? inset(g.end, g.toSide) : g.end };
+			const inset = (p: Point, n: Point): Point => ({ x: p.x + n.x * ARROW * 0.8, y: p.y + n.y * ARROW * 0.8 });
+			const line = { ...g, start: fromArrow ? inset(g.start, g.fromNormal) : g.start, end: toArrow ? inset(g.end, g.toNormal) : g.end };
 			const d = bezierPath(line);
 			const selected = this.selEdges.has(e.id);
 
@@ -625,8 +620,8 @@ export class CanvasApp {
 			}
 			ev.hit.setAttribute('d', d);
 			ev.path.setAttribute('d', d);
-			ev.head.setAttribute('points', toArrow ? arrowHead(g.end, g.toSide, ARROW) : '');
-			ev.tail.setAttribute('points', fromArrow ? arrowHead(g.start, g.fromSide, ARROW) : '');
+			ev.head.setAttribute('points', toArrow ? arrowHead(g.end, g.toNormal, ARROW) : '');
+			ev.tail.setAttribute('points', fromArrow ? arrowHead(g.start, g.fromNormal, ARROW) : '');
 
 			if (e.label) {
 				const mid = bezierPoint(g, 0.5);
@@ -654,28 +649,23 @@ export class CanvasApp {
 		if (g?.kind === 'connect') {
 			const from = byId.get(g.from);
 			if (from) {
-				pending = this.pendingPath(from, undefined, g.side, g.cursor);
+				pending = this.pendingPath(from, this.dropTarget() ? undefined : g.side, g.cursor);
 			}
 		} else if (g?.kind === 'reconnect' && g.moved) {
 			const edge = this.canvas.edges.find((e) => e.id === g.edgeId);
 			const fixed = edge && byId.get(fixedNode(edge, g.tip));
 			if (edge && fixed) {
-				const side = g.tip === 'from' ? edge.toSide : edge.fromSide;
-				pending = this.pendingPath(fixed, side, side ?? facingSide(fixed, { ...g.cursor, width: 0, height: 0 }), g.cursor);
+				pending = this.pendingPath(fixed, g.tip === 'from' ? edge.toSide : edge.fromSide, g.cursor);
 			}
 		}
 		this.pendingEdge.setAttribute('d', pending);
 		this.renderEdgeGrips();
 	}
 
-	/** Line from `node` to the drop target as it would be routed there, or from `looseSide` to the cursor if there is none. */
-	private pendingPath(node: CanvasNode, side: Side | undefined, looseSide: Side, cursor: Point): string {
+	/** Line from `node` to the drop target as it would be routed there, or to the cursor if there is none. */
+	private pendingPath(node: CanvasNode, side: Side | undefined, cursor: Point): string {
 		const target = this.dropTarget();
-		if (target) {
-			return bezierPath(edgeGeometry(node, target, side, this.pinnedSide(target, cursor)));
-		}
-		const start = sideAnchor(node, looseSide);
-		return bezierPath({ start, end: cursor, ...controlPoints(start, looseSide, cursor, undefined) });
+		return bezierPath(edgeGeometry(node, target ?? { ...cursor, width: 0, height: 0 }, side, target && this.pinnedSide(target, cursor)));
 	}
 
 	/** Side an edge end dropped at `p` is fixed to: the one whose handle it hits; elsewhere the side stays automatic. */

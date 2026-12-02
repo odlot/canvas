@@ -5,7 +5,6 @@ import {
 	boundingBox,
 	containsRect,
 	edgeGeometry,
-	facingSide,
 	fitViewport,
 	intersects,
 	MAX_ZOOM,
@@ -39,22 +38,6 @@ describe('anchors and sides', () => {
 		expect(nearestSide(r, { x: -10, y: 25 })).toBe('left');
 	});
 
-	it('picks facing sides by dominant axis', () => {
-		const right = { ...r, x: 500 };
-		const below = { ...r, y: 500 };
-		expect(facingSide(r, right)).toBe('right');
-		expect(facingSide(right, r)).toBe('left');
-		expect(facingSide(r, below)).toBe('bottom');
-		expect(facingSide(below, r)).toBe('top');
-	});
-
-	it('picks facing sides by the gap between nodes, not just their centers', () => {
-		const wide = { x: 0, y: 0, width: 400, height: 50 };
-		const offsetBelow = { x: 250, y: 150, width: 400, height: 50 };
-		expect(facingSide(wide, offsetBelow)).toBe('bottom');
-		expect(facingSide(offsetBelow, wide)).toBe('top');
-	});
-
 	it('finds a side only close to its anchor', () => {
 		const big = { x: 0, y: 0, width: 400, height: 200 };
 		expect(sideAt(big, { x: 205, y: -5 }, 14)).toBe('top');
@@ -62,6 +45,70 @@ describe('anchors and sides', () => {
 		expect(sideAt(big, { x: 200, y: 30 }, 14)).toBeUndefined();
 		// Zoomed far out the radius is huge in world units; the middle must stay free.
 		expect(sideAt(big, { x: 200, y: 100 }, 140)).toBeUndefined();
+	});
+});
+
+describe('edge routing', () => {
+	const rect = (x: number, y: number, width = 160, height = 80) => ({ x, y, width, height });
+	const sides = (...args: Parameters<typeof edgeGeometry>): string => {
+		const g = edgeGeometry(...args);
+		return `${g.fromSide}-${g.toSide}`;
+	};
+	const samples = (g: ReturnType<typeof edgeGeometry>) => Array.from({ length: 49 }, (_, i) => bezierPoint(g, (i + 1) / 50));
+
+	it('connects the sides that face each other', () => {
+		expect(sides(rect(0, 0), rect(500, 0))).toBe('right-left');
+		expect(sides(rect(500, 0), rect(0, 0))).toBe('left-right');
+		expect(sides(rect(0, 0), rect(0, 500))).toBe('bottom-top');
+		expect(sides(rect(0, 500), rect(0, 0))).toBe('top-bottom');
+	});
+
+	it('connects stacked wide nodes vertically even when they are offset', () => {
+		expect(sides(rect(0, 0, 400, 50), rect(250, 150, 400, 50))).toBe('bottom-top');
+	});
+
+	it('picks an automatic side that suits the fixed one', () => {
+		// Entering p2 from the left would cut through the corner of p1.
+		expect(sides(rect(0, 0), rect(300, 40), 'top')).toBe('top-top');
+	});
+
+	it('keeps two fixed sides while the line stays clear of both nodes', () => {
+		expect(sides(rect(0, 0), rect(300, 0), 'top', 'top')).toBe('top-top');
+	});
+
+	it('gives up fixed sides when the line would run through a node', () => {
+		expect(sides(rect(0, 0), rect(300, 0), 'left')).toBe('right-left');
+		expect(sides(rect(0, 0), rect(300, 0), undefined, 'right')).toBe('right-left');
+		expect(sides(rect(300, 0), rect(0, 0), 'right', 'left')).toBe('left-right');
+	});
+
+	it('connects a group and a node inside it without leaving the group', () => {
+		const group = rect(0, 0, 500, 300);
+		const child = rect(280, 100);
+		for (const g of [edgeGeometry(group, child), edgeGeometry(child, group)]) {
+			expect([g.fromSide, g.toSide]).toEqual(['right', 'right']);
+			for (const p of samples(g)) {
+				expect(p.x).toBeGreaterThanOrEqual(440);
+				expect(p.x).toBeLessThanOrEqual(500);
+			}
+		}
+		expect(edgeGeometry(group, child).fromNormal).toEqual({ x: -1, y: 0 });
+	});
+
+	it('takes a visible corner route between overlapping nodes', () => {
+		const a = rect(0, 0);
+		const b = rect(80, 40);
+		const g = edgeGeometry(a, b);
+		expect(g.fromSide).not.toBe(g.toSide);
+		expect(Math.hypot(g.end.x - g.start.x, g.end.y - g.start.y)).toBeLessThan(60);
+	});
+
+	it('does not overshoot between close, offset nodes', () => {
+		const g = edgeGeometry(rect(0, 0, 300, 80), rect(150, 110, 300, 80));
+		for (const p of samples(g)) {
+			expect(p.y).toBeGreaterThanOrEqual(80);
+			expect(p.y).toBeLessThanOrEqual(110);
+		}
 	});
 });
 
@@ -96,7 +143,7 @@ describe('edgeGeometry', () => {
 	});
 
 	it('arrowhead tip sits on the anchor and points into the node', () => {
-		const pts = arrowHead({ x: 400, y: 50 }, 'left', 10)
+		const pts = arrowHead({ x: 400, y: 50 }, { x: -1, y: 0 }, 10)
 			.split(' ')
 			.map((p) => p.split(',').map(Number));
 		expect(pts[0]).toEqual([400, 50]);

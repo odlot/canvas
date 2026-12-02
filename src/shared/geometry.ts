@@ -44,9 +44,9 @@ export function sideAnchor(r: Rect, side: Side): Point {
 	}
 }
 
-/** Unit outward normal of a side. */
-export function sideNormal(side: Side): Point {
-	switch (side) {
+/** Unit normal of a side, pointing outward unless `inward` is set. */
+export function sideNormal(side: Side, inward = false): Point {
+	switch (inward ? OPPOSITE[side] : side) {
 		case 'top':
 			return { x: 0, y: -1 };
 		case 'bottom':
@@ -80,56 +80,96 @@ export function sideAt(r: Rect, p: Point, radius: number): Side | undefined {
 	return Math.hypot(a.x - p.x, a.y - p.y) <= Math.min(radius, Math.min(r.width, r.height) / 4) ? side : undefined;
 }
 
-/**
- * The side of `from` facing `to`, used when an edge omits `fromSide`/`toSide`.
- * Picks the axis with the larger gap between the rectangles, so that e.g. wide
- * notes stacked above each other connect vertically even when they are offset.
- */
-export function facingSide(from: Rect, to: Rect): Side {
-	const a = center(from);
-	const b = center(to);
-	const dx = b.x - a.x;
-	const dy = b.y - a.y;
-	const gapX = Math.abs(dx) - (from.width + to.width) / 2;
-	const gapY = Math.abs(dy) - (from.height + to.height) / 2;
-	if (gapX >= gapY) {
-		return dx >= 0 ? 'right' : 'left';
-	}
-	return dy >= 0 ? 'bottom' : 'top';
-}
-
-export interface EdgeGeometry {
+/** A cubic bezier. */
+export interface Curve {
 	start: Point;
-	end: Point;
 	c1: Point;
 	c2: Point;
+	end: Point;
+}
+
+export interface EdgeGeometry extends Curve {
 	fromSide: Side;
 	toSide: Side;
+	/** Direction in which the line leaves each node: outward, or inward from a group to a node inside it. */
+	fromNormal: Point;
+	toNormal: Point;
 }
 
-/** Cubic bezier for an edge between two rectangles. */
+const ALL_SIDES: readonly Side[] = ['right', 'left', 'bottom', 'top'];
+const OPPOSITE: Record<Side, Side> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
+
+/**
+ * Route an edge between two rectangles: of all possible routes, take the one
+ * that runs least through the two nodes, then the shortest one that doesn't
+ * double back on itself.
+ *
+ * `fromSide`/`toSide` are kept as long as they allow a route at least as clear
+ * as the automatic one; once the line would have to run through a node (because
+ * the nodes have moved), the edge is routed automatically instead.
+ */
 export function edgeGeometry(from: Rect, to: Rect, fromSide?: Side, toSide?: Side): EdgeGeometry {
-	const fs = fromSide ?? facingSide(from, to);
-	const ts = toSide ?? facingSide(to, from);
-	const start = sideAnchor(from, fs);
-	const end = sideAnchor(to, ts);
-	return { start, end, fromSide: fs, toSide: ts, ...controlPoints(start, fs, end, ts) };
-}
+	const fromInside = containsRect(to, from);
+	const toInside = containsRect(from, to);
+	const nested = fromInside !== toInside;
+	const route = (fs: Side, ts: Side): { geometry: EdgeGeometry; hidden: number; cost: number } => {
+		const start = sideAnchor(from, fs);
+		const end = sideAnchor(to, ts);
+		const fromNormal = sideNormal(fs, nested && toInside);
+		const toNormal = sideNormal(ts, nested && fromInside);
+		const geometry = { start, end, fromSide: fs, toSide: ts, fromNormal, toNormal, ...controlPoints(start, fromNormal, end, toNormal) };
+		// A line between a group and a node inside it necessarily runs through the group.
+		const obstacles = [...(nested && toInside ? [] : [from]), ...(nested && fromInside ? [] : [to])];
+		const { hidden, length } = measure(geometry, obstacles);
+		// How far the line has to come back after leaving a node away from the other end.
+		const back = (n: Point, p: Point, other: Point): number => Math.max(0, (p.x - other.x) * n.x + (p.y - other.y) * n.y);
+		return { geometry, hidden, cost: length + 2 * (back(fromNormal, start, end) + back(toNormal, end, start)) };
+	};
+	const best = (routes: ReturnType<typeof route>[]): ReturnType<typeof route> =>
+		routes.reduce((x, y) => (y.hidden < x.hidden || (y.hidden === x.hidden && y.cost < x.cost) ? y : x));
 
-/** Bezier control points that leave/enter perpendicular to the given sides. */
-export function controlPoints(start: Point, fromSide: Side, end: Point, toSide: Side | undefined): { c1: Point; c2: Point } {
-	const dist = Math.hypot(end.x - start.x, end.y - start.y);
-	const k = clamp(dist / 2, 40, 300);
-	const n1 = sideNormal(fromSide);
-	const c1 = { x: start.x + n1.x * k, y: start.y + n1.y * k };
-	if (!toSide) {
-		return { c1, c2: end };
+	const among = (from: readonly Side[], to: readonly Side[]): ReturnType<typeof route> => best(from.flatMap((fs) => to.map((ts) => route(fs, ts))));
+
+	// Automatic routes connect sides that face each other, or any two if that isn't clear (overlapping nodes).
+	const facing = best(ALL_SIDES.map((side) => route(side, nested ? side : OPPOSITE[side])));
+	const auto = facing.hidden ? among(ALL_SIDES, ALL_SIDES) : facing;
+	if (!fromSide && !toSide) {
+		return auto.geometry;
 	}
-	const n2 = sideNormal(toSide);
-	return { c1, c2: { x: end.x + n2.x * k, y: end.y + n2.y * k } };
+	const fixed = among(fromSide ? [fromSide] : ALL_SIDES, toSide ? [toSide] : ALL_SIDES);
+	return (fixed.hidden <= auto.hidden ? fixed : auto).geometry;
 }
 
-export function bezierPoint(g: Pick<EdgeGeometry, 'start' | 'c1' | 'c2' | 'end'>, t: number): Point {
+/** Approximate length of a curve, and how many of its sample points lie within any of the rectangles. */
+function measure(curve: Curve, obstacles: readonly Rect[]): { hidden: number; length: number } {
+	const steps = 16;
+	let hidden = 0;
+	let length = 0;
+	let prev = curve.start;
+	for (let i = 1; i <= steps; i++) {
+		const p = bezierPoint(curve, i / steps);
+		length += Math.hypot(p.x - prev.x, p.y - prev.y);
+		prev = p;
+		// Strictly inside, so running along a border or ending on it is fine.
+		if (i < steps && obstacles.some((r) => p.x > r.x + 1 && p.x < r.x + r.width - 1 && p.y > r.y + 1 && p.y < r.y + r.height - 1)) {
+			hidden++;
+		}
+	}
+	return { hidden, length };
+}
+
+/** Bezier control points that leave `start` and enter `end` along the given directions. */
+export function controlPoints(start: Point, startNormal: Point, end: Point, endNormal: Point): { c1: Point; c2: Point } {
+	const control = (p: Point, n: Point, other: Point): Point => {
+		// Reach halfway towards the other end, so the curve never overshoots it; swing out moderately if it lies behind.
+		const ahead = (other.x - p.x) * n.x + (other.y - p.y) * n.y;
+		const k = ahead >= 0 ? clamp(ahead / 2, 24, 300) : 24 + Math.min(150, 6 * Math.sqrt(-ahead));
+		return { x: p.x + n.x * k, y: p.y + n.y * k };
+	};
+	return { c1: control(start, startNormal, end), c2: control(end, endNormal, start) };
+}
+
+export function bezierPoint(g: Curve, t: number): Point {
 	const u = 1 - t;
 	const a = u * u * u;
 	const b = 3 * u * u * t;
@@ -141,18 +181,16 @@ export function bezierPoint(g: Pick<EdgeGeometry, 'start' | 'c1' | 'c2' | 'end'>
 	};
 }
 
-export function bezierPath(g: Pick<EdgeGeometry, 'start' | 'c1' | 'c2' | 'end'>): string {
+export function bezierPath(g: Curve): string {
 	const f = (p: Point): string => `${round2(p.x)} ${round2(p.y)}`;
 	return `M ${f(g.start)} C ${f(g.c1)}, ${f(g.c2)}, ${f(g.end)}`;
 }
 
 /**
  * Triangle (as an SVG points string) for an arrowhead whose tip is at `tip`,
- * pointing *into* the node through `side` (i.e. opposite the side normal).
+ * pointing against `n`, the direction in which the line leaves the node.
  */
-export function arrowHead(tip: Point, side: Side, size = 12): string {
-	const n = sideNormal(side);
-	// Base center sits outside the node, along the normal.
+export function arrowHead(tip: Point, n: Point, size = 12): string {
 	const bx = tip.x + n.x * size;
 	const by = tip.y + n.y * size;
 	const px = -n.y * (size / 2);
