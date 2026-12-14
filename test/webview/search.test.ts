@@ -105,7 +105,8 @@ describe('search', () => {
 		await expect.poll(() => resultIds(page)).toEqual(['welcome']);
 
 		await page.fill('.search-input', 'jsoncanvas');
-		await expect.poll(() => resultIds(page)).toEqual(['link']);
+		// Weaker fuzzy matches in the PDF follow once its text has been read.
+		await expect.poll(async () => (await resultIds(page))[0]).toBe('link');
 
 		await page.fill('.search-input', 'ideas');
 		// The group's label, then the "## Ideas" heading in notes.md, then weaker fuzzy matches.

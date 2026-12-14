@@ -615,6 +615,23 @@ svg.edges {
 	cursor: text;
 }
 
+/* Ends of the selected edge; above the nodes' own connect handles. */
+.edge-grip {
+	position: absolute;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: var(--accent);
+	border: 2px solid var(--bg);
+	transform: translate(-50%, -50%) scale(var(--inv-zoom));
+	cursor: grab;
+	z-index: 3;
+}
+
+.edge.reconnecting {
+	opacity: 0.25;
+}
+
 /* ---------- overlays ---------- */
 
 .box {

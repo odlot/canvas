@@ -42,6 +42,8 @@ The viewer remembers your page and zoom, and it reloads in place when the file c
 | Select | Click; <kbd>Shift</kbd>+click to add; <kbd>Shift</kbd>+drag empty space or a group's body for box select (groups must be fully enclosed); <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> |
 | Move / resize | Drag a node (moves the whole selection) / drag its bottom-right corner; arrow keys nudge |
 | **Connect** | Drag from a side handle onto another node. Drop on empty space to create a connected note |
+| **Edge routing** | Edges re-route to the sides facing each other as nodes move. Drop an edge end on a side handle to fix it to that side; drop it on the node's body to make it automatic again. A fixed side gives way while it would force the line through one of its nodes or into a long detour, and returns once it fits again |
+| **Reconnect** | Drag an edge near one end, or select it and drag one of its end grips, onto another node or another side. Dropping on empty space or pressing <kbd>Esc</kbd> leaves it unchanged |
 | New note | The toolbar |
 | Edit | Double-click a note (<kbd>Esc</kbd> or <kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> to finish); double-click a group title or edge to label it |
 | Open | Double-click a file node (opens beside; PDFs open in the [PDF viewer](#pdf-viewer)) or a link node (opens the browser) |

@@ -44,9 +44,9 @@ export function sideAnchor(r: Rect, side: Side): Point {
 	}
 }
 
-/** Unit outward normal of a side. */
-export function sideNormal(side: Side): Point {
-	switch (side) {
+/** Unit normal of a side, pointing outward unless `inward` is set. */
+export function sideNormal(side: Side, inward = false): Point {
+	switch (inward ? OPPOSITE[side] : side) {
 		case 'top':
 			return { x: 0, y: -1 };
 		case 'bottom':
@@ -73,53 +73,104 @@ export function nearestSide(r: Rect, p: Point): Side {
 	return best;
 }
 
-/**
- * The side of `from` facing `to`, used when an edge omits `fromSide`/`toSide`.
- * Picks the dominant axis between the two centers.
- */
-export function facingSide(from: Rect, to: Rect): Side {
-	const a = center(from);
-	const b = center(to);
-	const dx = b.x - a.x;
-	const dy = b.y - a.y;
-	if (Math.abs(dx) >= Math.abs(dy)) {
-		return dx >= 0 ? 'right' : 'left';
-	}
-	return dy >= 0 ? 'bottom' : 'top';
+/** The side of `r` whose anchor lies within `radius` of `p`, if any. The radius is capped so small nodes keep a body. */
+export function sideAt(r: Rect, p: Point, radius: number): Side | undefined {
+	const side = nearestSide(r, p);
+	const a = sideAnchor(r, side);
+	return Math.hypot(a.x - p.x, a.y - p.y) <= Math.min(radius, Math.min(r.width, r.height) / 4) ? side : undefined;
 }
 
-export interface EdgeGeometry {
+/** A cubic bezier. */
+export interface Curve {
 	start: Point;
-	end: Point;
 	c1: Point;
 	c2: Point;
+	end: Point;
+}
+
+export interface EdgeGeometry extends Curve {
 	fromSide: Side;
 	toSide: Side;
+	/** Direction in which the line leaves each node: outward, or inward from a group to a node inside it. */
+	fromNormal: Point;
+	toNormal: Point;
 }
 
-/** Cubic bezier for an edge between two rectangles. */
+const ALL_SIDES: readonly Side[] = ['right', 'left', 'bottom', 'top'];
+const OPPOSITE: Record<Side, Side> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
+
+/**
+ * Route an edge between two rectangles: the cheapest of the 16 ways to connect
+ * their sides. Short, direct lines are cheap; running through a node is
+ * prohibitive. `fromSide`/`toSide` are preferences: they are worth a detour
+ * about as long as going around both nodes, but no more.
+ */
 export function edgeGeometry(from: Rect, to: Rect, fromSide?: Side, toSide?: Side): EdgeGeometry {
-	const fs = fromSide ?? facingSide(from, to);
-	const ts = toSide ?? facingSide(to, from);
-	const start = sideAnchor(from, fs);
-	const end = sideAnchor(to, ts);
-	return { start, end, fromSide: fs, toSide: ts, ...controlPoints(start, fs, end, ts) };
-}
+	// A line between a group and a node inside it stays within the group, which is then no obstacle.
+	const fromIsGroup = containsRect(from, to) && !containsRect(to, from);
+	const toIsGroup = containsRect(to, from) && !containsRect(from, to);
+	const obstacles = [...(fromIsGroup ? [] : [from]), ...(toIsGroup ? [] : [to])];
+	const size = from.width + from.height + to.width + to.height;
 
-/** Bezier control points that leave/enter perpendicular to the given sides. */
-export function controlPoints(start: Point, fromSide: Side, end: Point, toSide: Side | undefined): { c1: Point; c2: Point } {
-	const dist = Math.hypot(end.x - start.x, end.y - start.y);
-	const k = clamp(dist / 2, 40, 300);
-	const n1 = sideNormal(fromSide);
-	const c1 = { x: start.x + n1.x * k, y: start.y + n1.y * k };
-	if (!toSide) {
-		return { c1, c2: end };
+	let best: EdgeGeometry | undefined;
+	let bestCost = Infinity;
+	for (const fs of ALL_SIDES) {
+		for (const ts of ALL_SIDES) {
+			const start = sideAnchor(from, fs);
+			const end = sideAnchor(to, ts);
+			const fromNormal = sideNormal(fs, fromIsGroup);
+			const toNormal = sideNormal(ts, toIsGroup);
+			const route = { start, end, fromSide: fs, toSide: ts, fromNormal, toNormal, ...controlPoints(start, fromNormal, end, toNormal) };
+			const facing = fromNormal.x === -toNormal.x && fromNormal.y === -toNormal.y;
+			const preferred = fs === (fromSide ?? fs) && ts === (toSide ?? ts);
+			const cost =
+				curveCost(route, obstacles) +
+				2 * (Math.max(0, -ahead(start, fromNormal, end)) + Math.max(0, -ahead(end, toNormal, start))) +
+				(facing ? 0 : size / 4) +
+				(preferred ? 0 : size);
+			if (!best || cost < bestCost) {
+				best = route;
+				bestCost = cost;
+			}
+		}
 	}
-	const n2 = sideNormal(toSide);
-	return { c1, c2: { x: end.x + n2.x * k, y: end.y + n2.y * k } };
+	return best!;
 }
 
-export function bezierPoint(g: Pick<EdgeGeometry, 'start' | 'c1' | 'c2' | 'end'>, t: number): Point {
+/** Approximate length of a curve, with a prohibitive surcharge for every sample point inside an obstacle. */
+function curveCost(curve: Curve, obstacles: readonly Rect[]): number {
+	const steps = 16;
+	let cost = 0;
+	let prev = curve.start;
+	for (let i = 1; i <= steps; i++) {
+		const p = bezierPoint(curve, i / steps);
+		cost += Math.hypot(p.x - prev.x, p.y - prev.y);
+		prev = p;
+		// Strictly inside, so running along a border or ending on it is fine.
+		if (i < steps && obstacles.some((r) => p.x > r.x + 1 && p.x < r.x + r.width - 1 && p.y > r.y + 1 && p.y < r.y + r.height - 1)) {
+			cost += 1e6;
+		}
+	}
+	return cost;
+}
+
+/** How far `other` lies ahead of `p` in direction `n`; negative if it lies behind. */
+function ahead(p: Point, n: Point, other: Point): number {
+	return (other.x - p.x) * n.x + (other.y - p.y) * n.y;
+}
+
+/** Bezier control points that leave `start` and enter `end` along the given directions. */
+export function controlPoints(start: Point, startNormal: Point, end: Point, endNormal: Point): { c1: Point; c2: Point } {
+	const control = (p: Point, n: Point, other: Point): Point => {
+		// Reach halfway towards the other end, so the curve never overshoots it; swing out moderately if it lies behind.
+		const d = ahead(p, n, other);
+		const k = d >= 0 ? clamp(d / 2, 24, 300) : 24 + Math.min(150, 6 * Math.sqrt(-d));
+		return { x: p.x + n.x * k, y: p.y + n.y * k };
+	};
+	return { c1: control(start, startNormal, end), c2: control(end, endNormal, start) };
+}
+
+export function bezierPoint(g: Curve, t: number): Point {
 	const u = 1 - t;
 	const a = u * u * u;
 	const b = 3 * u * u * t;
@@ -131,18 +182,16 @@ export function bezierPoint(g: Pick<EdgeGeometry, 'start' | 'c1' | 'c2' | 'end'>
 	};
 }
 
-export function bezierPath(g: Pick<EdgeGeometry, 'start' | 'c1' | 'c2' | 'end'>): string {
+export function bezierPath(g: Curve): string {
 	const f = (p: Point): string => `${round2(p.x)} ${round2(p.y)}`;
 	return `M ${f(g.start)} C ${f(g.c1)}, ${f(g.c2)}, ${f(g.end)}`;
 }
 
 /**
  * Triangle (as an SVG points string) for an arrowhead whose tip is at `tip`,
- * pointing *into* the node through `side` (i.e. opposite the side normal).
+ * pointing against `n`, the direction in which the line leaves the node.
  */
-export function arrowHead(tip: Point, side: Side, size = 12): string {
-	const n = sideNormal(side);
-	// Base center sits outside the node, along the normal.
+export function arrowHead(tip: Point, n: Point, size = 12): string {
 	const bx = tip.x + n.x * size;
 	const by = tip.y + n.y * size;
 	const px = -n.y * (size / 2);
@@ -234,14 +283,18 @@ export function fitViewport(bounds: Rect | undefined, width: number, height: num
 	return { zoom, x: width / 2 - c.x * zoom, y: height / 2 - c.y * zoom };
 }
 
-/** Topmost node under a world point. Later nodes are on top (spec: ascending z-index). */
-export function nodeAt(nodes: readonly CanvasNode[], p: Point, opts: { skipGroups?: boolean } = {}): CanvasNode | undefined {
+/**
+ * Topmost node under a world point. Later nodes are on top (spec: ascending z-index).
+ * `margin` also accepts points up to that far outside a node.
+ */
+export function nodeAt(nodes: readonly CanvasNode[], p: Point, opts: { skipGroups?: boolean; margin?: number } = {}): CanvasNode | undefined {
+	const m = opts.margin ?? 0;
 	for (let i = nodes.length - 1; i >= 0; i--) {
 		const n = nodes[i];
 		if (opts.skipGroups && n.type === 'group') {
 			continue;
 		}
-		if (containsPoint(n, p)) {
+		if (containsPoint({ x: n.x - m, y: n.y - m, width: n.width + m * 2, height: n.height + m * 2 }, p)) {
 			return n;
 		}
 	}
