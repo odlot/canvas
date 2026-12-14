@@ -78,6 +78,39 @@ describe('selecting and moving multiple nodes', () => {
 		});
 	}
 
+	it('Shift+click does not select text, so copying copies the nodes', async () => {
+		const a = await pointIn('welcome', 0.5, 0.2);
+		const b = await pointIn('notes', 0.5, 0.3);
+		await page.mouse.click(a.x, a.y);
+		await withKey('Shift', () => page.mouse.click(b.x, b.y));
+		await expect.poll(selected).toEqual(['notes', 'welcome']);
+
+		expect(await page.evaluate(() => getSelection()!.toString())).toBe('');
+		const copied = await page.evaluate(() => {
+			const e = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+			document.activeElement!.dispatchEvent(e);
+			return e.clipboardData!.getData('text/plain');
+		});
+		expect((JSON.parse(copied || '{"nodes":[]}') as { nodes: { id: string }[] }).nodes.map((n) => n.id).sort()).toEqual(['notes', 'welcome']);
+	});
+
+	it('moves the notes when the drag starts on selected text', async () => {
+		const a = await pointIn('welcome', 0.5, 0.2);
+		const b = await pointIn('notes', 0.5, 0.3);
+		await page.mouse.click(a.x, a.y);
+		await withKey('Shift', () => page.mouse.click(b.x, b.y));
+		await page.evaluate(() => getSelection()!.selectAllChildren(document.querySelector('.node[data-id="welcome"] .markdown')!));
+
+		await page.mouse.move(a.x, a.y);
+		await page.mouse.down();
+		// On macOS, Chromium only starts a native text drag after the button was held for a moment.
+		await page.waitForTimeout(250);
+		await page.mouse.move(a.x + 50, a.y + 30, { steps: 5 });
+		await page.mouse.up();
+
+		await expectMovedTogether(['notes', 'welcome']);
+	});
+
 	it('Shift+drag inside a group box-selects its notes, which then move without the group', async () => {
 		const from = await pointIn('group-ideas', 0.01, 0.03);
 		const to = await pointIn('notes', 0.5, 0.5);

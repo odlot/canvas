@@ -748,6 +748,19 @@ export class CanvasApp {
 		vp.addEventListener('pointermove', (e) => this.onPointerMove(e));
 		vp.addEventListener('pointerup', (e) => this.onPointerUp(e));
 		vp.addEventListener('pointercancel', () => this.cancelGesture());
+		// Node text is selectable, but a gesture owns the mouse: Shift+click must not
+		// extend a text selection across nodes, and pressing on selected text must not
+		// start a native drag, which would cancel the gesture (pointercancel).
+		vp.addEventListener('mousedown', (e) => {
+			if (this.gesture && e.shiftKey) {
+				e.preventDefault();
+			}
+		});
+		vp.addEventListener('dragstart', (e) => {
+			if (this.gesture) {
+				e.preventDefault();
+			}
+		});
 		vp.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
 		vp.addEventListener('dblclick', (e) => this.onDoubleClick(e));
 		window.addEventListener('keydown', (e) => this.onKeyDown(e));
