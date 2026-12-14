@@ -39,8 +39,8 @@ The viewer remembers your page and zoom, and it reloads in place when the file c
 | Scroll a node | Select it, then scroll |
 | Zoom | <kbd>Ctrl/⌘</kbd>+scroll, pinch, <kbd>+</kbd> / <kbd>-</kbd>, toolbar |
 | Fit / 100% | <kbd>Shift</kbd>+<kbd>1</kbd> / <kbd>Shift</kbd>+<kbd>0</kbd> |
-| Select | Click; <kbd>Shift</kbd>+click to add; <kbd>Shift</kbd>+drag for box select; <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> |
-| Move / resize | Drag a node / drag its bottom-right corner; arrow keys nudge |
+| Select | Click; <kbd>Shift</kbd>+click to add; <kbd>Shift</kbd>+drag empty space or a group's body for box select (groups must be fully enclosed); <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> |
+| Move / resize | Drag a node (moves the whole selection) / drag its bottom-right corner; arrow keys nudge |
 | **Connect** | Drag from a side handle onto another node. Drop on empty space to create a connected note |
 | New note | The toolbar |
 | Edit | Double-click a note (<kbd>Esc</kbd> or <kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> to finish); double-click a group title or edge to label it |

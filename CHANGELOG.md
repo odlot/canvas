@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Box select works inside groups: <kbd>Shift</kbd>+drag on a group's body selects the notes in it instead of moving the group. A box selects a group only when it fully encloses it.
+- Dragging selected notes no longer fails when the drag starts on selected text, and <kbd>Shift</kbd>+click no longer selects the text between notes.
 - Search: <kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd> (**Canvas: Search Notes**) opens an fzf-style fuzzy finder over notes, linked files (including the text of PDFs and SVG images), links and group labels.
 - Mouse wheel: a plain wheel no longer pans the canvas. Pan by dragging; <kbd>Ctrl/⌘</kbd>+wheel or pinch zooms; the wheel scrolls the content of a selected node.
 - Vault folder: the `canvas.vault` setting (or **Canvas: Select Vault Folder**) sets where canvas file paths are resolved and where new files are created.

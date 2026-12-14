@@ -5,6 +5,7 @@ import {
 	bezierPath,
 	bezierPoint,
 	boundingBox,
+	containsRect,
 	controlPoints,
 	edgeGeometry,
 	fitViewport,
@@ -73,7 +74,7 @@ type Gesture =
 	| { kind: 'move'; start: Point; base: Canvas; ids: Set<string>; moved: boolean; nodeId: string; additive: boolean; wasSelected: boolean }
 	| { kind: 'resize'; start: Point; base: Canvas; id: string; width: number; height: number }
 	| { kind: 'connect'; from: string; side: Side; cursor: Point }
-	| { kind: 'box'; start: Point; current: Point; base: Set<string> };
+	| { kind: 'box'; start: Point; current: Point; base: Set<string>; moved: boolean; groupId?: string };
 
 const DRAG_THRESHOLD = 3;
 /** Shortcut of the "Canvas: Add File from Workspace…" command (see package.json). */
@@ -747,6 +748,19 @@ export class CanvasApp {
 		vp.addEventListener('pointermove', (e) => this.onPointerMove(e));
 		vp.addEventListener('pointerup', (e) => this.onPointerUp(e));
 		vp.addEventListener('pointercancel', () => this.cancelGesture());
+		// Node text is selectable, but a gesture owns the mouse: Shift+click must not
+		// extend a text selection across nodes, and pressing on selected text must not
+		// start a native drag, which would cancel the gesture (pointercancel).
+		vp.addEventListener('mousedown', (e) => {
+			if (this.gesture && e.shiftKey) {
+				e.preventDefault();
+			}
+		});
+		vp.addEventListener('dragstart', (e) => {
+			if (this.gesture) {
+				e.preventDefault();
+			}
+		});
 		vp.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
 		vp.addEventListener('dblclick', (e) => this.onDoubleClick(e));
 		window.addEventListener('keydown', (e) => this.onKeyDown(e));
@@ -824,6 +838,12 @@ export class CanvasApp {
 			if (this.editing === nodeId) {
 				return;
 			}
+			// A group's body is the background of the notes in it: Shift+drag there
+			// draws a selection box. Its label still drags the group.
+			if (e.shiftKey && !t.closest('.node-label') && findNode(this.canvas, nodeId)?.type === 'group') {
+				this.startGesture(e, { kind: 'box', start: screen, current: screen, base: new Set(this.selNodes), moved: false, groupId: nodeId });
+				return;
+			}
 			const wasSelected = this.selNodes.has(nodeId);
 			if (!wasSelected) {
 				if (!additive) {
@@ -849,7 +869,7 @@ export class CanvasApp {
 			return;
 		}
 		if (e.shiftKey) {
-			this.startGesture(e, { kind: 'box', start: screen, current: screen, base: new Set(this.selNodes) });
+			this.startGesture(e, { kind: 'box', start: screen, current: screen, base: new Set(this.selNodes), moved: false });
 			return;
 		}
 		this.startGesture(e, { kind: 'pan', start: screen, view: { ...this.view }, moved: false, clearOnClick: true });
@@ -911,6 +931,10 @@ export class CanvasApp {
 				break;
 			}
 			case 'box': {
+				if (!g.moved && Math.hypot(screen.x - g.start.x, screen.y - g.start.y) < DRAG_THRESHOLD) {
+					return;
+				}
+				g.moved = true;
 				g.current = screen;
 				const r = rectFromPoints(g.start, g.current);
 				Object.assign(this.boxEl.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.width}px`, height: `${r.height}px` });
@@ -921,7 +945,8 @@ export class CanvasApp {
 					this.selNodes.add(id);
 				}
 				for (const n of this.canvas.nodes) {
-					if (intersects(wr, n)) {
+					// Moving a group moves everything in it, so touching one is not enough.
+					if (n.type === 'group' ? containsRect(wr, n) : intersects(wr, n)) {
 						this.selNodes.add(n.id);
 					}
 				}
@@ -970,6 +995,10 @@ export class CanvasApp {
 				break;
 			case 'box':
 				this.boxEl.hidden = true;
+				// Shift+click on a group's body toggles the group.
+				if (!g.moved && g.groupId && !this.selNodes.delete(g.groupId)) {
+					this.selNodes.add(g.groupId);
+				}
 				break;
 		}
 		this.render();
