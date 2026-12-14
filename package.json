@@ -66,6 +66,11 @@
         "command": "canvas.addFileFromWorkspace",
         "title": "Add File from Workspace…",
         "category": "Canvas"
+      },
+      {
+        "command": "canvas.search",
+        "title": "Search Notes",
+        "category": "Canvas"
       }
     ],
     "configuration": {
@@ -119,6 +124,10 @@
         {
           "command": "canvas.addFileFromWorkspace",
           "when": "activeCustomEditorId == 'canvas.editor'"
+        },
+        {
+          "command": "canvas.search",
+          "when": "activeCustomEditorId == 'canvas.editor'"
         }
       ]
     },
@@ -128,6 +137,12 @@
         "key": "ctrl+alt+p",
         "mac": "cmd+alt+p",
         "when": "activeCustomEditorId == 'canvas.editor' && !listFocus && !inQuickOpen"
+      },
+      {
+        "command": "canvas.search",
+        "key": "ctrl+f",
+        "mac": "cmd+f",
+        "when": "activeCustomEditorId == 'canvas.editor' && !sideBarFocus && !panelFocus && !auxiliaryBarFocus && !inQuickOpen"
       }
     ]
   },

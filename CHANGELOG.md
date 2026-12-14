@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Search: <kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd> (**Canvas: Search Notes**) opens an fzf-style fuzzy finder over notes, linked files (including the text of PDFs and SVG images), links and group labels.
 - Mouse wheel: a plain wheel no longer pans the canvas. Pan by dragging; <kbd>Ctrl/⌘</kbd>+wheel or pinch zooms; the wheel scrolls the content of a selected node.
 - Vault folder: the `canvas.vault` setting (or **Canvas: Select Vault Folder**) sets where canvas file paths are resolved and where new files are created.
 - Notes as Markdown files: the toolbar's *Save as Markdown file* button turns selected notes into `.md` files in the vault (`canvas.notesFolder`), and `canvas.newNoteFormat: "markdownFile"` does it automatically for new notes.

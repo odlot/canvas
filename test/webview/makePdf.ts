@@ -13,6 +13,8 @@ export interface PdfSpec {
 	marker?: { page: number; word: string };
 	/** Lines of filler text per page; makes the file large like a real manual. */
 	linesPerPage?: number;
+	/** Degrees each page is rotated by when shown. */
+	rotate?: number;
 }
 
 export function makePdf(spec: PdfSpec): Buffer {
@@ -41,7 +43,7 @@ export function makePdf(spec: PdfSpec): Buffer {
 		const content = add(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
 		const page = add('');
 		pageObjs.push(page);
-		objects[page - 1] = `<< /Type /Page /Parent ${ref(pagesRoot)} /MediaBox [0 0 612 792] /Contents ${ref(content)} /Resources << /Font << /F1 ${ref(font)} >> >> ANNOTS >>`;
+		objects[page - 1] = `<< /Type /Page /Parent ${ref(pagesRoot)} /MediaBox [0 0 612 792] /Rotate ${spec.rotate ?? 0} /Contents ${ref(content)} /Resources << /Font << /F1 ${ref(font)} >> >> ANNOTS >>`;
 	}
 	const pageRef = (p: number): string => ref(pageObjs[p - 1]);
 
