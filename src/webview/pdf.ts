@@ -1,5 +1,5 @@
 import * as pdfjs from 'pdfjs-dist';
-import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { ensurePdfWorker } from './pdfWorker';
 
 declare global {
@@ -10,7 +10,7 @@ declare global {
 
 const docs = new Map<string, Promise<PDFDocumentProxy>>();
 
-function loadDocument(uri: string): Promise<PDFDocumentProxy> {
+export function loadDocument(uri: string): Promise<PDFDocumentProxy> {
 	let p = docs.get(uri);
 	if (!p) {
 		p = ensurePdfWorker(window.CANVAS_PDF_WORKER).then(async () => {
@@ -39,6 +39,10 @@ export class PdfView {
 	private pages = 0;
 	private doc: PDFDocumentProxy | undefined;
 	private renderToken = 0;
+	private task: RenderTask | undefined;
+	private readonly loaded: Promise<void>;
+	/** Invisible text over the page, for marking a search match. */
+	private readonly text: HTMLElement;
 	private lastWidth = 0;
 
 	constructor(private uri: string) {
@@ -54,9 +58,10 @@ export class PdfView {
 		nav.append(prev, this.label, next);
 		const scroller = document.createElement('div');
 		scroller.className = 'pdf-page';
-		scroller.append(this.canvas);
+		this.text = document.createElement('div');
+		scroller.append(this.canvas, this.text);
 		this.el.append(scroller, nav);
-		void this.load();
+		this.loaded = this.load();
 	}
 
 	private async load(): Promise<void> {
@@ -78,6 +83,25 @@ export class PdfView {
 		void this.render();
 	}
 
+	/** Go to `page` and lay its text over it. */
+	async showPage(page: number): Promise<void> {
+		await this.loaded;
+		if (!this.doc) {
+			return;
+		}
+		this.page = page;
+		await this.render();
+		const p = await this.doc.getPage(page);
+		const viewport = p.getViewport({ scale: this.canvas.clientWidth / p.getViewport({ scale: 1 }).width });
+		const container = document.createElement('div');
+		container.className = 'pdf-text';
+		container.style.setProperty('--total-scale-factor', String(viewport.scale));
+		await new pdfjs.TextLayer({ textContentSource: await p.getTextContent(), container, viewport }).render();
+		if (this.page === page) {
+			this.text.replaceChildren(container);
+		}
+	}
+
 	/** Re-render if the node got noticeably wider (keeps text crisp after resizing). */
 	resized(width: number): void {
 		if (this.doc && Math.abs(width - this.lastWidth) > 40) {
@@ -90,6 +114,7 @@ export class PdfView {
 			return;
 		}
 		const token = ++this.renderToken;
+		this.text.replaceChildren();
 		const page = await this.doc.getPage(this.page);
 		const width = Math.max(200, this.el.clientWidth || 400);
 		this.lastWidth = width;
@@ -99,9 +124,18 @@ export class PdfView {
 		if (token !== this.renderToken) {
 			return;
 		}
+		this.task?.cancel(); // pdf.js refuses to draw on a canvas still being drawn on
 		this.canvas.width = Math.floor(viewport.width);
 		this.canvas.height = Math.floor(viewport.height);
-		await page.render({ canvas: this.canvas, viewport }).promise;
+		this.task = page.render({ canvas: this.canvas, viewport });
+		try {
+			await this.task.promise;
+		} catch (err) {
+			if (err instanceof pdfjs.RenderingCancelledException) {
+				return;
+			}
+			throw err;
+		}
 		this.label.textContent = `${this.page} / ${this.pages}`;
 	}
 }

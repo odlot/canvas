@@ -39,8 +39,8 @@ The viewer remembers your page and zoom, and it reloads in place when the file c
 | Scroll a node | Select it, then scroll |
 | Zoom | <kbd>Ctrl/⌘</kbd>+scroll, pinch, <kbd>+</kbd> / <kbd>-</kbd>, toolbar |
 | Fit / 100% | <kbd>Shift</kbd>+<kbd>1</kbd> / <kbd>Shift</kbd>+<kbd>0</kbd> |
-| Select | Click; <kbd>Shift</kbd>+click to add; <kbd>Shift</kbd>+drag for box select; <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> |
-| Move / resize | Drag a node / drag its bottom-right corner; arrow keys nudge |
+| Select | Click; <kbd>Shift</kbd>+click to add; <kbd>Shift</kbd>+drag empty space or a group's body for box select (groups must be fully enclosed); <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> |
+| Move / resize | Drag a node (moves the whole selection) / drag its bottom-right corner; arrow keys nudge |
 | **Connect** | Drag from a side handle onto another node. Drop on empty space to create a connected note |
 | **Edge routing** | Edges re-route to the sides facing each other as nodes move. Drop an edge end on a side handle to fix it to that side; drop it on the node's body to make it automatic again. A fixed side gives way while it would force the line through one of its nodes or into a long detour, and returns once it fits again |
 | **Reconnect** | Drag an edge near one end, or select it and drag one of its end grips, onto another node or another side. Dropping on empty space or pressing <kbd>Esc</kbd> leaves it unchanged |
@@ -48,10 +48,19 @@ The viewer remembers your page and zoom, and it reloads in place when the file c
 | Edit | Double-click a note (<kbd>Esc</kbd> or <kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> to finish); double-click a group title or edge to label it |
 | Open | Double-click a file node (opens beside; PDFs open in the [PDF viewer](#pdf-viewer)) or a link node (opens the browser) |
 | Add files | <kbd>⌥⌘P</kbd> / <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> to fuzzy-find a workspace file (like Quick Open); Toolbar → File; or right-click files in the Explorer → **Add to Canvas** |
+| **Search** | <kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd> — see [Search](#search) |
 | Paste | URLs become link nodes, text becomes notes; copy/paste and <kbd>⌘/Ctrl</kbd>+<kbd>D</kbd> duplicate nodes |
 | Color | Toolbar color button: the 6 spec presets or a custom hex |
 | Delete | <kbd>Delete</kbd> / <kbd>Backspace</kbd> (also removes attached edges) |
 | Note → Markdown file | Select notes and click the toolbar's *Save as Markdown file* button (file with arrow) |
+
+### Search
+
+<kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd> (or **Canvas: Search Notes**) opens a fuzzy finder in the spirit of fzf. It searches notes, linked Markdown and code files, the text of PDFs and SVG images, file paths, links and group labels.
+
+- All words must match in the same note; lines holding all of them rank first. `'exact`, `^start`, `end$` and `!not` work as in fzf, and an uppercase letter makes a word case-sensitive.
+- <kbd>↑</kbd>/<kbd>↓</kbd> fly to each result and mark the match. <kbd>Enter</kbd> stays there, <kbd>Esc</kbd> goes back to where you were.
+- Scanned PDFs and raster images (PNG, JPG, …) are found by file name only.
 
 ### Vault
 

@@ -9,13 +9,16 @@ export interface Harness {
 	open(query?: string): Promise<Page>;
 }
 
-/** Registers beforeAll/afterAll hooks that start a static server and a browser. */
-export function useHarness(): Harness {
+/**
+ * Registers beforeAll/afterAll hooks that start a static server and a browser.
+ * `extra` serves generated files, e.g. `{ '/test/fixtures/big.pdf': bytes }` for a canvas to link to.
+ */
+export function useHarness(extra: Record<string, Buffer> = {}): Harness {
 	let server: StaticServer;
 	let browser: Browser;
 
 	beforeAll(async () => {
-		server = await serveRepo();
+		server = await serveRepo(extra);
 		browser = await chromium.launch();
 	});
 

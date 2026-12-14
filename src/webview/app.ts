@@ -5,6 +5,7 @@ import {
 	bezierPath,
 	bezierPoint,
 	boundingBox,
+	containsRect,
 	edgeGeometry,
 	fitViewport,
 	intersects,
@@ -41,6 +42,9 @@ import { icons } from './icons';
 import { indentEdit } from './indent';
 import { escapeHtml, highlight, renderMarkdown } from './markdown';
 import { PdfView } from './pdf';
+import { isFindKey, SearchPanel } from './search';
+import { clearMatches, markMatches } from './searchMark';
+import { nodeDoc, type NodeHit } from './searchText';
 
 export interface HostApi {
 	postMessage(message: WebviewToHost): void;
@@ -74,7 +78,7 @@ type Gesture =
 	| { kind: 'resize'; start: Point; base: Canvas; id: string; width: number; height: number }
 	| { kind: 'connect'; from: string; side: Side; cursor: Point }
 	| { kind: 'reconnect'; edgeId: string; tip: EdgeTip; start: Point; cursor: Point; moved: boolean }
-	| { kind: 'box'; start: Point; current: Point; base: Set<string> };
+	| { kind: 'box'; start: Point; current: Point; base: Set<string>; moved: boolean; groupId?: string };
 
 const DRAG_THRESHOLD = 3;
 /** Shortcut of the "Canvas: Add File from Workspace…" command (see package.json). */
@@ -121,6 +125,7 @@ export class CanvasApp {
 	private readonly = true;
 	private rafPending = false;
 	private zoomSettleTimer: ReturnType<typeof setTimeout> | undefined;
+	private flyTimer: ReturnType<typeof setTimeout> | undefined;
 
 	// DOM
 	private readonly root: HTMLElement;
@@ -140,6 +145,10 @@ export class CanvasApp {
 	private readonly banner: HTMLElement;
 	private readonly errorPanel: HTMLElement;
 	private readonly emptyHint: HTMLElement;
+	private readonly search: SearchPanel;
+	/** Puts the view and selection back as they were when the search opened. */
+	private undoSearch = (): void => {};
+	private shownHit: NodeHit | undefined;
 
 	constructor(
 		mount: HTMLElement,
@@ -199,6 +208,18 @@ export class CanvasApp {
 		this.emptyHint = q('.empty-hint');
 		this.edgeSvg.append(this.pendingEdge);
 		this.labelLayer.append(this.edgeGrips.from, this.edgeGrips.to);
+		this.search = new SearchPanel({
+			docs: () => this.canvas.nodes.map((n) => nodeDoc(n, n.type === 'file' ? this.files.get(n.file)?.file : undefined, () => this.search.refresh())),
+			show: (hit) => void this.showHit(hit),
+			closed: (cancelled) => {
+				if (cancelled) {
+					this.clearHit();
+					this.undoSearch();
+				}
+				this.viewportEl.focus({ preventScroll: true });
+			},
+		});
+		this.root.append(this.search.el);
 
 		this.bindEvents();
 		const state = host.getState() as { view?: Viewport } | undefined;
@@ -221,6 +242,7 @@ export class CanvasApp {
 				const prev = this.files.get(msg.file.path);
 				this.files.set(msg.file.path, { file: msg.file, version: (prev?.version ?? 0) + 1 });
 				this.render();
+				this.search.refresh();
 				break;
 			}
 			case 'insertFiles':
@@ -249,6 +271,9 @@ export class CanvasApp {
 				this.commit(next);
 				break;
 			}
+			case 'openSearch':
+				this.openSearch();
+				break;
 		}
 	}
 
@@ -289,6 +314,7 @@ export class CanvasApp {
 			}
 		}
 		this.render();
+		this.search.refresh();
 	}
 
 	private showErrors(issues: ValidationIssue[]): void {
@@ -767,6 +793,19 @@ export class CanvasApp {
 		vp.addEventListener('pointermove', (e) => this.onPointerMove(e));
 		vp.addEventListener('pointerup', (e) => this.onPointerUp(e));
 		vp.addEventListener('pointercancel', () => this.cancelGesture());
+		// Node text is selectable, but a gesture owns the mouse: Shift+click must not
+		// extend a text selection across nodes, and pressing on selected text must not
+		// start a native drag, which would cancel the gesture (pointercancel).
+		vp.addEventListener('mousedown', (e) => {
+			if (this.gesture && e.shiftKey) {
+				e.preventDefault();
+			}
+		});
+		vp.addEventListener('dragstart', (e) => {
+			if (this.gesture) {
+				e.preventDefault();
+			}
+		});
 		vp.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
 		vp.addEventListener('dblclick', (e) => this.onDoubleClick(e));
 		window.addEventListener('keydown', (e) => this.onKeyDown(e));
@@ -810,6 +849,7 @@ export class CanvasApp {
 			return;
 		}
 		this.viewportEl.focus({ preventScroll: true });
+		this.clearHit();
 		const screen = this.screenPoint(e);
 		const world = screenToWorld(this.view, screen);
 		const additive = e.shiftKey || e.metaKey || e.ctrlKey;
@@ -849,6 +889,12 @@ export class CanvasApp {
 			if (this.editing === nodeId) {
 				return;
 			}
+			// A group's body is the background of the notes in it: Shift+drag there
+			// draws a selection box. Its label still drags the group.
+			if (e.shiftKey && !t.closest('.node-label') && findNode(this.canvas, nodeId)?.type === 'group') {
+				this.startGesture(e, { kind: 'box', start: screen, current: screen, base: new Set(this.selNodes), moved: false, groupId: nodeId });
+				return;
+			}
 			const wasSelected = this.selNodes.has(nodeId);
 			if (!wasSelected) {
 				if (!additive) {
@@ -882,7 +928,7 @@ export class CanvasApp {
 			return;
 		}
 		if (e.shiftKey) {
-			this.startGesture(e, { kind: 'box', start: screen, current: screen, base: new Set(this.selNodes) });
+			this.startGesture(e, { kind: 'box', start: screen, current: screen, base: new Set(this.selNodes), moved: false });
 			return;
 		}
 		this.startGesture(e, { kind: 'pan', start: screen, view: { ...this.view }, moved: false, clearOnClick: true });
@@ -949,6 +995,10 @@ export class CanvasApp {
 				break;
 			}
 			case 'box': {
+				if (!g.moved && Math.hypot(screen.x - g.start.x, screen.y - g.start.y) < DRAG_THRESHOLD) {
+					return;
+				}
+				g.moved = true;
 				g.current = screen;
 				const r = rectFromPoints(g.start, g.current);
 				Object.assign(this.boxEl.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.width}px`, height: `${r.height}px` });
@@ -959,7 +1009,8 @@ export class CanvasApp {
 					this.selNodes.add(id);
 				}
 				for (const n of this.canvas.nodes) {
-					if (intersects(wr, n)) {
+					// Moving a group moves everything in it, so touching one is not enough.
+					if (n.type === 'group' ? containsRect(wr, n) : intersects(wr, n)) {
 						this.selNodes.add(n.id);
 					}
 				}
@@ -1013,6 +1064,10 @@ export class CanvasApp {
 				break;
 			case 'box':
 				this.boxEl.hidden = true;
+				// Shift+click on a group's body toggles the group.
+				if (!g.moved && g.groupId && !this.selNodes.delete(g.groupId)) {
+					this.selNodes.add(g.groupId);
+				}
 				break;
 		}
 		this.render();
@@ -1176,6 +1231,11 @@ export class CanvasApp {
 			return;
 		}
 		const mod = e.metaKey || e.ctrlKey;
+		if (isFindKey(e)) {
+			e.preventDefault();
+			this.openSearch();
+			return;
+		}
 		if (e.code === 'Space' && !e.repeat) {
 			this.spaceDown = true;
 			this.root.classList.add('space-pan');
@@ -1454,6 +1514,66 @@ export class CanvasApp {
 	}
 
 	// ======================================================================
+	// Search
+	// ======================================================================
+
+	/** Open the search bar (⌘/Ctrl+F or the `canvas.search` command). */
+	private openSearch(): void {
+		if (!this.search.isOpen) {
+			const { view } = this;
+			const nodes = [...this.selNodes];
+			const edges = [...this.selEdges];
+			this.undoSearch = () => {
+				// What was deleted meanwhile (e.g. by an edit on disk) stays unselected.
+				this.selectOnly(nodes.filter((id) => findNode(this.canvas, id)));
+				edges.filter((id) => this.canvas.edges.some((e) => e.id === id)).forEach((id) => this.selEdges.add(id));
+				this.flyTo(view);
+			};
+		}
+		this.search.open();
+	}
+
+	/** Fly to a hit's node, select it, and mark the matched text inside it. */
+	private async showHit(hit: NodeHit): Promise<void> {
+		const { node, lines, pages } = hit.doc;
+		this.clearHit();
+		this.shownHit = hit;
+		this.selectOnly([node.id]);
+		// Centre the node below the search bar, unless that leaves too little room.
+		const r = this.viewportEl.getBoundingClientRect();
+		const below = this.search.el.getBoundingClientRect().bottom - r.top;
+		const top = r.height - below > 300 ? below : 0;
+		const view = fitViewport(node, r.width, r.height - top - 50);
+		this.flyTo({ ...view, y: view.y + top });
+
+		const v = this.views.get(node.id);
+		const body = hit.lines.filter((l) => l.line > 0);
+		if (!v || !body.length) {
+			return;
+		}
+		if (pages) {
+			await v.pdf?.showPage(pages[body[0].line]);
+		}
+		if (this.shownHit === hit) {
+			markMatches(v.content, body.map((l) => lines[l.line].slice(l.positions[0], l.positions.at(-1)! + 1)));
+		}
+	}
+
+	private clearHit(): void {
+		this.shownHit = undefined;
+		clearMatches();
+	}
+
+	/** Move the camera to `view`, animated by the CSS transition of `.flying`. */
+	private flyTo(view: Viewport): void {
+		this.world.classList.add('flying');
+		clearTimeout(this.flyTimer);
+		this.flyTimer = setTimeout(() => this.world.classList.remove('flying'), 260);
+		this.view = view;
+		this.render();
+	}
+
+	// ======================================================================
 	// Inline editors & popovers
 	// ======================================================================
 
@@ -1497,6 +1617,9 @@ export class CanvasApp {
 			if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
 				e.preventDefault();
 				ta.blur();
+			} else if (isFindKey(e)) {
+				e.preventDefault();
+				this.openSearch();
 			} else if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
 				// Keep focus in the editor: Tab indents instead of moving focus (which would blur and end editing).
 				e.preventDefault();
