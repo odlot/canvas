@@ -31,7 +31,9 @@ export type HostToWebview =
 	| { type: 'resetFiles' }
 	| { type: 'insertFiles'; paths: string[]; at?: { x: number; y: number } }
 	/** Reply to `createNoteFiles`: text node id → vault path of the Markdown file now holding its text. */
-	| { type: 'noteFilesCreated'; files: { nodeId: string; path: string }[] };
+	| { type: 'noteFilesCreated'; files: { nodeId: string; path: string }[] }
+	/** Open the search panel (the `canvas.search` command). */
+	| { type: 'openSearch' };
 
 export type WebviewToHost =
 	| { type: 'ready' }

@@ -42,6 +42,9 @@ import { icons } from './icons';
 import { indentEdit } from './indent';
 import { escapeHtml, highlight, renderMarkdown } from './markdown';
 import { PdfView } from './pdf';
+import { isFindKey, SearchPanel } from './search';
+import { clearMatches, markMatches } from './searchMark';
+import { nodeDoc, type NodeHit } from './searchText';
 
 export interface HostApi {
 	postMessage(message: WebviewToHost): void;
@@ -112,6 +115,7 @@ export class CanvasApp {
 	private readonly = true;
 	private rafPending = false;
 	private zoomSettleTimer: ReturnType<typeof setTimeout> | undefined;
+	private flyTimer: ReturnType<typeof setTimeout> | undefined;
 
 	// DOM
 	private readonly root: HTMLElement;
@@ -131,6 +135,10 @@ export class CanvasApp {
 	private readonly banner: HTMLElement;
 	private readonly errorPanel: HTMLElement;
 	private readonly emptyHint: HTMLElement;
+	private readonly search: SearchPanel;
+	/** Puts the view and selection back as they were when the search opened. */
+	private undoSearch = (): void => {};
+	private shownHit: NodeHit | undefined;
 
 	constructor(
 		mount: HTMLElement,
@@ -189,6 +197,18 @@ export class CanvasApp {
 		this.errorPanel = q('.error-panel');
 		this.emptyHint = q('.empty-hint');
 		this.edgeSvg.append(this.pendingEdge);
+		this.search = new SearchPanel({
+			docs: () => this.canvas.nodes.map((n) => nodeDoc(n, n.type === 'file' ? this.files.get(n.file)?.file : undefined, () => this.search.refresh())),
+			show: (hit) => void this.showHit(hit),
+			closed: (cancelled) => {
+				if (cancelled) {
+					this.clearHit();
+					this.undoSearch();
+				}
+				this.viewportEl.focus({ preventScroll: true });
+			},
+		});
+		this.root.append(this.search.el);
 
 		this.bindEvents();
 		const state = host.getState() as { view?: Viewport } | undefined;
@@ -211,6 +231,7 @@ export class CanvasApp {
 				const prev = this.files.get(msg.file.path);
 				this.files.set(msg.file.path, { file: msg.file, version: (prev?.version ?? 0) + 1 });
 				this.render();
+				this.search.refresh();
 				break;
 			}
 			case 'insertFiles':
@@ -239,6 +260,9 @@ export class CanvasApp {
 				this.commit(next);
 				break;
 			}
+			case 'openSearch':
+				this.openSearch();
+				break;
 		}
 	}
 
@@ -278,6 +302,7 @@ export class CanvasApp {
 			}
 		}
 		this.render();
+		this.search.refresh();
 	}
 
 	private showErrors(issues: ValidationIssue[]): void {
@@ -766,6 +791,7 @@ export class CanvasApp {
 			return;
 		}
 		this.viewportEl.focus({ preventScroll: true });
+		this.clearHit();
 		const screen = this.screenPoint(e);
 		const world = screenToWorld(this.view, screen);
 		const additive = e.shiftKey || e.metaKey || e.ctrlKey;
@@ -1088,6 +1114,11 @@ export class CanvasApp {
 			return;
 		}
 		const mod = e.metaKey || e.ctrlKey;
+		if (isFindKey(e)) {
+			e.preventDefault();
+			this.openSearch();
+			return;
+		}
 		if (e.code === 'Space' && !e.repeat) {
 			this.spaceDown = true;
 			this.root.classList.add('space-pan');
@@ -1364,6 +1395,66 @@ export class CanvasApp {
 	}
 
 	// ======================================================================
+	// Search
+	// ======================================================================
+
+	/** Open the search bar (⌘/Ctrl+F or the `canvas.search` command). */
+	private openSearch(): void {
+		if (!this.search.isOpen) {
+			const { view } = this;
+			const nodes = [...this.selNodes];
+			const edges = [...this.selEdges];
+			this.undoSearch = () => {
+				// What was deleted meanwhile (e.g. by an edit on disk) stays unselected.
+				this.selectOnly(nodes.filter((id) => findNode(this.canvas, id)));
+				edges.filter((id) => this.canvas.edges.some((e) => e.id === id)).forEach((id) => this.selEdges.add(id));
+				this.flyTo(view);
+			};
+		}
+		this.search.open();
+	}
+
+	/** Fly to a hit's node, select it, and mark the matched text inside it. */
+	private async showHit(hit: NodeHit): Promise<void> {
+		const { node, lines, pages } = hit.doc;
+		this.clearHit();
+		this.shownHit = hit;
+		this.selectOnly([node.id]);
+		// Centre the node below the search bar, unless that leaves too little room.
+		const r = this.viewportEl.getBoundingClientRect();
+		const below = this.search.el.getBoundingClientRect().bottom - r.top;
+		const top = r.height - below > 300 ? below : 0;
+		const view = fitViewport(node, r.width, r.height - top - 50);
+		this.flyTo({ ...view, y: view.y + top });
+
+		const v = this.views.get(node.id);
+		const body = hit.lines.filter((l) => l.line > 0);
+		if (!v || !body.length) {
+			return;
+		}
+		if (pages) {
+			await v.pdf?.showPage(pages[body[0].line]);
+		}
+		if (this.shownHit === hit) {
+			markMatches(v.content, body.map((l) => lines[l.line].slice(l.positions[0], l.positions.at(-1)! + 1)));
+		}
+	}
+
+	private clearHit(): void {
+		this.shownHit = undefined;
+		clearMatches();
+	}
+
+	/** Move the camera to `view`, animated by the CSS transition of `.flying`. */
+	private flyTo(view: Viewport): void {
+		this.world.classList.add('flying');
+		clearTimeout(this.flyTimer);
+		this.flyTimer = setTimeout(() => this.world.classList.remove('flying'), 260);
+		this.view = view;
+		this.render();
+	}
+
+	// ======================================================================
 	// Inline editors & popovers
 	// ======================================================================
 
@@ -1407,6 +1498,9 @@ export class CanvasApp {
 			if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
 				e.preventDefault();
 				ta.blur();
+			} else if (isFindKey(e)) {
+				e.preventDefault();
+				this.openSearch();
 			} else if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
 				// Keep focus in the editor: Tab indents instead of moving focus (which would blur and end editing).
 				e.preventDefault();
